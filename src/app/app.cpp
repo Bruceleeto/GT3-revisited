@@ -270,7 +270,9 @@ bool App::init(int argc, char** argv) {
     if (windowless_) win_flags = (win_flags & ~SDL_WINDOW_FULLSCREEN) | SDL_WINDOW_HIDDEN | SDL_WINDOW_NOT_FOCUSABLE;
     // The device test's copy on a computer: a window over the game's, its size (device_test_setup).
     else if (device_test && !platform::is_mobile()) win_flags &= ~SDL_WINDOW_FULLSCREEN;
-    window_ = SDL_CreateWindow("GT3 Revisited", phone_sim_ ? 1170 : 1280, phone_sim_ ? 540 : 720, win_flags);
+    // The Dreamcast's output size: a 640x480 window, never fullscreen at start.
+    win_flags &= ~SDL_WINDOW_FULLSCREEN;
+    window_ = SDL_CreateWindow("GT3 Revisited", phone_sim_ ? 1170 : 640, phone_sim_ ? 540 : 480, win_flags);
     if (!window_) {
         LOG_ERROR("Window creation failed: %s", SDL_GetError());
         return false;
@@ -842,7 +844,7 @@ platform::Aspect App::aspect() const {
     if (xr_) return platform::Aspect::Wide;
 #endif
     if (aspect_override_) return *aspect_override_;
-    return platform::parse_aspect(to_lower(config_.get("video", "aspect").value_or("16:9")));
+    return platform::parse_aspect(to_lower(config_.get("video", "aspect").value_or("4:3")));
 }
 
 void App::set_aspect(platform::Aspect a) {

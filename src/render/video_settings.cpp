@@ -88,7 +88,7 @@ VideoSettings video_settings_snapshot(const IniDocument& config, bool mobile) {
         s.render_scale_auto = false;
     }
     s.dynamic_resolution = low("dynamic_resolution", mobile ? "on" : "off") == "on";
-    s.aspect = platform::aspect_value(platform::parse_aspect(low("aspect", "16:9")));
+    s.aspect = platform::aspect_value(platform::parse_aspect(low("aspect", "4:3")));
     s.gamma = parse_gamma(raw("gamma", ""));
     s.car_detail = car_detail_word(car_detail_setting(config, mobile));
     s.generate_mod_lods = generate_mod_lods_setting(config);

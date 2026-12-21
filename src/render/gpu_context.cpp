@@ -192,15 +192,10 @@ SDL_GPUTextureFormat sdl_block_format(BlockFormat fmt) {
 
 bool GpuContext::init(SDL_Window* window, const GpuOptions& options) {
 #if GT3R_HAVE_GPU_RENDERER
-    // SDL_GPU first, OpenGL ES when it has no backend for this GPU; [video] gpu = gles turns
-    // the order round.
+    // OpenGL ES only: SDL_GPU's own backends (Vulkan, Metal, D3D12) are never opened.
     bool open = false;
 #if GT3R_GLES
-    if (options.gles) open = open_gles(window, options);
-#endif
-    if (!open) open = open_sdl_gpu(window, options);
-#if GT3R_GLES
-    if (!open && !options.gles) open = open_gles(window, options);
+    open = open_gles(window, options);
 #endif
     if (!open) return false;
     if (renderer_ && SDL_GetRenderWindow(renderer_)) SDL_SetRenderVSync(renderer_, options.vsync ? 1 : 0);
