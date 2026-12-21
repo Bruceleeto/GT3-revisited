@@ -16,7 +16,6 @@
 #include "audio/surround_cue.h"
 #include "base/file.h"
 #include "base/game_random.h"
-#include "base/ps2_float.h"
 #include "formats/course/course_file.h"
 #include "formats/db/gt_db.h"
 #include "formats/sound/crss.h"
@@ -987,9 +986,9 @@ TEST(sound_race_playlist) {
         RacePlaylist p = RacePlaylist::with_songs(ids, 0x1234);
         CHECK(p.shuffle() && p.has_songs() && p.cursor() == 0);
         u32 st = 0x1234;
-        const size_t first = size_t(ps2::to_int(ps2::mul(GameRandom::rand01(st), float(n))));
+        const size_t first = size_t(int(GameRandom::rand01(st) * float(n)));
         GameRandom::skip(st, int(n) - 1);
-        const u16 seed = u16(ps2::to_int(GameRandom::rand01(st) * 32768.0f));
+        const u16 seed = u16(int(GameRandom::rand01(st) * 32768.0f));
         CHECK(p.seed() == seed);
         std::vector<int> seen(n, 0);
         std::optional<size_t> k0 = p.next();
@@ -1000,7 +999,7 @@ TEST(sound_race_playlist) {
         CHECK(std::all_of(seen.begin(), seen.end(), [](int v) { return v == 1; }));
         CHECK(p.cursor() == 0 && p.seed() != seed); // rebuilt right after the pass's last song
         st = seed;
-        CHECK(p.next() == size_t(ps2::to_int(ps2::mul(GameRandom::rand01(st), float(n)))));
+        CHECK(p.next() == size_t(int(GameRandom::rand01(st) * float(n))));
         // The same seed gives the same order.
         RacePlaylist q = RacePlaylist::with_songs(ids, 0x1234);
         CHECK(q.next() == k0);

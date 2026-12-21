@@ -19,9 +19,8 @@ A native C++ port of GT3. Each part of the game was ported or rewritten to run
 on modern hardware:
 
 - **Physics, AI and race rules** are ported from GT3 routine by routine, in
-  the same order of operations, with the PS2's single-precision float rounding
-  reproduced in software. They're checked step by step against the original,
-  with identical results on x86-64 and ARM.
+  the same order of operations, in native floats (this port no longer
+  reproduces the PS2's float rounding: results are close, not bit for bit).
 - **Rendering** is a native renderer on Vulkan and Metal through SDL_GPU, with
   OpenGL ES for GPUs without Vulkan. GT3's models, courses, lighting,
   reflections and effects are drawn at your resolution and aspect ratio, not
@@ -556,10 +555,7 @@ system in [docs/behaviour/](docs/behaviour/) (physics, AI, GT Mode, menus,
 race presentation, sound, music), with implementation notes in
 [docs/dev/](docs/dev/). The specifications behind those pages, with the
 original program's addresses, are in [docs/specs/](docs/specs/), and the
-method in [REVERSE_ENGINEERING](docs/REVERSE_ENGINEERING.md). The engine is
-verified against the original, side by side, with automated tests and with a
-harness that runs the original's routines from your own disc against ours
-([DIFF_HARNESS](docs/dev/DIFF_HARNESS.md)). It contains no game data or assets; all game
+method in [REVERSE_ENGINEERING](docs/REVERSE_ENGINEERING.md). It contains no game data or assets; all game
 content is read from your own disc at runtime. The rules for contributions
 are in [CONTRIBUTING](CONTRIBUTING.md).
 
@@ -634,8 +630,7 @@ Run `gt3tool` without arguments for the full list.
   system (physics, AI, GT Mode, menus, race presentation, sound, music)
 - [docs/specs/](docs/specs/): the research specifications, with program
   addresses; [REVERSE_ENGINEERING](docs/REVERSE_ENGINEERING.md): the method,
-  [RE_TOOLKIT](docs/dev/RE_TOOLKIT.md) and [DIFF_HARNESS](docs/dev/DIFF_HARNESS.md):
-  the analysis scripts and the comparison harness
+  [RE_TOOLKIT](docs/dev/RE_TOOLKIT.md): the analysis scripts
 - [INPUT](docs/INPUT.md): controller support and binding syntax
 - [MUSIC](docs/MUSIC.md): playing your own music in races
 - [MODDING](docs/MODDING.md): making and installing mods

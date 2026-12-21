@@ -1,6 +1,5 @@
 #include "race/pool_draw.h"
 
-#include "base/ps2_float.h"
 #include "formats/db/gt_db.h"
 #include "game/data/car_database.h"
 
@@ -34,7 +33,7 @@ std::vector<int> draw_pool(GameRandom& rng, const std::vector<bool>& unavailable
     int left = n; // counts down per draw, not reduced by the unavailable entries
     const float fn = float(n);
     for (int d = 0; d < draws; ++d) {
-        int k = ps2::to_int(ps2::mul(rng.rand01(), fn));
+        int k = int(rng.rand01() * fn);
         if (left > 0) {
             // The original probes forever when every entry is taken while `left` is still
             // positive (more draws than available entries); ours then repeats like an

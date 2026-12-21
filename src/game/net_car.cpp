@@ -6,7 +6,6 @@
 #include "game/gt_parts.h"
 #include "game/gt_setting.h"
 #include "game/gt_state.h"
-#include "base/ps2_float.h"
 #include "base/sha256.h"
 #include "disc/disc.h"
 #include "net/protocol.h"
@@ -614,7 +613,7 @@ PowerPeak spec_power_peak(const sim::CarSpec& s, float condition) {
     // flat power plateau resolve the same way.
     constexpr float kRpmToRadS = 0.10471976f; // 2*pi/60
     std::vector<float> w(n);
-    for (size_t i = 0; i < n; ++i) w[i] = ps2::mul(e.curve_rpm[i], kRpmToRadS);
+    for (size_t i = 0; i < n; ++i) w[i] = e.curve_rpm[i] * kRpmToRadS;
     // Piecewise-linear lookup on the curve, clamped to its ends.
     auto lookup = [&](float v) {
         if (v <= w[0]) return e.curve_torque[0];
@@ -627,10 +626,10 @@ PowerPeak spec_power_peak(const sim::CarSpec& s, float condition) {
     };
     for (int rpm = first; rpm <= last; rpm += 100) {
         if (rpm > limit) continue;
-        float omega = ps2::mul(float(rpm), kRpmToRadS);
+        float omega = float(rpm) * kRpmToRadS;
         float t = lookup(omega);
-        float kgfm = ps2::mul(t, condition) / 9.8f; // the looked-up torque x the condition factor
-        float ps = ps2::mul(kgfm, float(rpm)) / 716.2f; // PS2 multiply (rounds towards zero)
+        float kgfm = t * condition / 9.8f; // the looked-up torque x the condition factor
+        float ps = kgfm * float(rpm) / 716.2f;
         if (kgfm > best.kgfm) {
             best.kgfm = kgfm;
             best.torque_rpm = rpm;

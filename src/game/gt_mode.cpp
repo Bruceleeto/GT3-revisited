@@ -9,7 +9,6 @@
 #include "menu/flow/menu_set.h"
 
 #include "base/log.h"
-#include "base/ps2_float.h"
 #include "race/pool_draw.h"
 #include "race/results.h"
 #include "race/time_text.h"
@@ -695,7 +694,7 @@ void GtMode::stir_random() {
 }
 
 int prize_paint_index(int count, u32& rng) {
-    int i = ps2::to_int(ps2::add(ps2::mul(float(count), GameRandom::rand01(rng)), 0.5f));
+    int i = int(float(count) * GameRandom::rand01(rng) + 0.5f);
     return u32(i) < u32(count) ? i : 0;
 }
 
@@ -705,11 +704,11 @@ int pick_weighted(const std::vector<int>& weights, u32& rng) {
     float total = 0;
     for (int c : weights) {
         w.push_back(std::max(float(c), 1.0f));
-        total = ps2::add(total, w.back());
+        total = total + w.back();
     }
-    float x = ps2::mul(total, GameRandom::rand01(rng)), sum = 0;
+    float x = total * GameRandom::rand01(rng), sum = 0;
     for (size_t i = 0; i < w.size(); ++i) {
-        sum = ps2::add(w[i], sum);
+        sum = w[i] + sum;
         if (x <= sum) return int(i);
     }
     return 0;
@@ -719,13 +718,13 @@ int pick_trophy_index(float completion, u32& rng) {
     // Weight_i + 165.333 c^3; the first trophy whose running sum reaches unit x total (none: 0).
     static const float kWeight[10] = {400, 350, 250, 450, 2, 160, 1, 500, 25, 120};
     const float c = completion;
-    const float extra = ps2::mul(ps2::mul(ps2::mul(c, 165.333f), c), c);
-    auto weight = [&](int i) { return ps2::add(kWeight[i], extra > 0 ? extra : 0.0f); };
+    const float extra = c * 165.333f * c * c;
+    auto weight = [&](int i) { return kWeight[i] + (extra > 0 ? extra : 0.0f); };
     float total = 0;
-    for (int i = 0; i < 10; ++i) total = ps2::add(total, weight(i));
-    float x = ps2::mul(total, GameRandom::rand01(rng)), sum = 0;
+    for (int i = 0; i < 10; ++i) total = total + weight(i);
+    float x = total * GameRandom::rand01(rng), sum = 0;
     for (int i = 0; i < 10; ++i) {
-        sum = ps2::add(sum, weight(i));
+        sum = sum + weight(i);
         if (x <= sum) return i;
     }
     return 0;
@@ -1657,16 +1656,16 @@ float GtMode::completion() const {
 std::string GtMode::completion_text() const {
     float r = completion();
     if (r == 1.0f) return "100.0 %";
-    int pm = std::min(999, ps2::to_int(ps2::mul(r, 1000.0f)));
+    int pm = std::min(999, int(r * 1000.0f));
     char b[32];
     std::snprintf(b, sizeof b, "%d.%d %%", pm / 10, pm % 10);
     return b;
 }
 
-float GtMode::completion_percent() const { return ps2::mul(completion(), 100.0f); }
+float GtMode::completion_percent() const { return completion() * 100.0f; }
 
 std::string GtMode::completion_file_text(float percent) {
-    int t = ps2::to_int(ps2::mul(percent, 10.0f));
+    int t = int(percent * 10.0f);
     char b[32];
     std::snprintf(b, sizeof b, "%d.%01d%%", t / 10, t % 10);
     return b;
