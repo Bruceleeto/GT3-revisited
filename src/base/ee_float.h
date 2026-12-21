@@ -34,6 +34,8 @@
 #include <cmath>
 #include <cstring>
 
+#include <sh4zam/shz_scalar.h>
+
 namespace gt3r::ee {
 
 enum class Round : u8 { Chop, Nearest };
@@ -92,23 +94,26 @@ u32 from_int(s32 v, Round r = Round::Chop);
 s32 to_fixed(u32 a, int frac_bits);
 u32 from_fixed(s32 v, int frac_bits);
 
-// An EE single: the EE's addition, subtraction, multiplication, division and square root (the rules above),
-// comparisons as the FPU compares (+0 == -0).
+// A single as the port uses it: a native float, with the PS2 program's order of operations kept by
+// the code that uses it. The arithmetic is the host's (IEEE, round to nearest), not the EE's rules
+// above, which stay for tools and tests: results are close to the PS2's but not bit for bit.
+// `bits` is the same value's bit pattern (a union: GCC and Clang define reading the other member).
 struct F {
-    u32 bits = 0;
+    union {
+        u32 bits = 0;
+        float v;
+    };
     constexpr F() = default;
-    explicit F(float host) : bits(from_host(host)) {}
+    explicit F(float host) : v(host) {}
     static constexpr F raw(u32 b) {
         F f;
         f.bits = b;
         return f;
     }
-    float host() const { return to_host(bits); }
-    double value() const { return to_double(bits); }
+    float host() const { return v; }
+    double value() const { return double(v); }
 };
 
-// Inline fast paths of add / sub / mul (no flags), divide, square root, compare and the int conversions, for ports that
-// run every frame: the same results as the functions above (tests/test_ee_float.cpp checks them against each other).
 #if defined(_MSC_VER)
 #define GT3R_EE_INLINE __forceinline
 #else
@@ -125,104 +130,36 @@ GT3R_EE_INLINE u32 bits(float f) {
     std::memcpy(&b, &f, 4);
     return b;
 }
-// Add and multiply in integer registers only: on phone cores moving values between the integer and float register files
-// costs more than the arithmetic (Hiby R4, Cortex-A73: 9 / 4 ns per independent add / mul against 17 / 9 ns through
-// doubles; the same bits).
-GT3R_EE_INLINE u32 add(u32 a, u32 b) {
-    // An exponent-0 operand reads as zero. The smaller magnitude keeps one guard bit below the larger's last bit (the
-    // adder's alignment); the exact sum of the aligned values is chopped.
-    const u32 ea = (a >> 23) & 0xFF, eb = (b >> 23) & 0xFF;
-    a = ea ? a : (a & 0x80000000u);
-    b = eb ? b : (b & 0x80000000u);
-    const bool swap = (b & 0x7FFFFFFFu) > (a & 0x7FFFFFFFu);
-    const u32 x = swap ? b : a, y = swap ? a : b; // |x| >= |y|
-    const u32 ex = swap ? eb : ea, ey = swap ? ea : eb;
-    if (!ey) return ex ? x : (a & b & 0x80000000u);
-    const u32 big = ((x & 0x7FFFFFu) | 0x800000u) << 1; // in half ulps of x
-    const u32 d = ex - ey;
-    const u32 small = d > 25 ? 0 : (((y & 0x7FFFFFu) | 0x800000u) << 1) >> d;
-    const u32 sum = ((x ^ y) >> 31) ? big - small : big + small;
-    if (!sum) return 0;
-    const int top = 31 - std::countl_zero(sum); // 0..25
-    const int e = int(ex) + top - 24;
-    const u32 m = top >= 23 ? (sum >> (top - 23)) : (sum << (23 - top));
-    const u32 sign = x & 0x80000000u;
-    if (e <= 0) return sign;
-    if (e > 255) return sign | 0x7FFFFFFFu;
-    return sign | (u32(e) << 23) | (m & 0x7FFFFFu);
-}
-GT3R_EE_INLINE u32 mul(u32 a, u32 b) {
-    const u32 sign = (a ^ b) & 0x80000000u;
-    const u32 ea = (a >> 23) & 0xFF, eb = (b >> 23) & 0xFF;
-    if (!ea || !eb) return sign;
-    const u64 p = u64((a & 0x7FFFFFu) | 0x800000u) * u64((b & 0x7FFFFFu) | 0x800000u); // [2^46, 2^48), exact
-    const u32 hi = u32(p >> 47);
-    // The multiplier's lost carry can only move a product whose bits below its last place are under 2^16.
-    if ((p & ((u64(1) << (23 + hi)) - 1)) < (u64(1) << 16)) return ee::mul(a, b);
-    const s32 e = s32(ea + eb) - 127 + s32(hi);
-    const u32 m = u32(p >> (23 + hi)) & 0x7FFFFFu; // chopped
-    if (e <= 0) return sign;
-    if (e > 255) return sign | 0x7FFFFFFFu;
-    return sign | (u32(e) << 23) | m;
-}
-// Divide and square root: the divider's recurrence, out of line.
-GT3R_EE_INLINE u32 div(u32 a, u32 b) { return ee::div(a, b); }
-GT3R_EE_INLINE u32 sqrt(u32 a) { return ee::sqrt(a); }
-// Float to int (truncates toward zero, saturates) and int to float (chopped to 24 bits) in integer arithmetic.
-GT3R_EE_INLINE s32 to_int(u32 a) {
-    const u32 e = (a >> 23) & 0xFF;
-    if (e < 127) return 0; // below 1 (exponent 0 included)
-    if (e >= 127 + 31) return (a & 0x80000000u) ? s32(0x80000000u) : s32(0x7FFFFFFF);
-    const u32 m = (a & 0x7FFFFFu) | 0x800000u;
-    const u32 mag = e >= 150 ? m << (e - 150) : m >> (150 - e);
-    return (a & 0x80000000u) ? s32(0u - mag) : s32(mag);
-}
-GT3R_EE_INLINE u32 from_int(s32 v) {
-    if (v == 0) return 0;
-    const u32 sign = v < 0 ? 0x80000000u : 0u;
-    const u32 mag = v < 0 ? 0u - u32(v) : u32(v);
-    const int top = 31 - std::countl_zero(mag); // 0..31
-    const u32 m = top > 23 ? mag >> (top - 23) : mag << (23 - top);
-    return sign | (u32(127 + top) << 23) | (m & 0x7FFFFFu);
-}
-// The order of sign-magnitude values with exponent-0 values as zero.
-GT3R_EE_INLINE s32 key(u32 x) {
-    if (!((x >> 23) & 0xFF)) return 0;
-    const s32 m = s32(x & 0x7FFFFFFFu);
-    return (x & 0x80000000u) ? -m : m;
-}
 } // namespace fast
 
-GT3R_EE_INLINE F operator+(F a, F b) { return F::raw(fast::add(a.bits, b.bits)); }
-GT3R_EE_INLINE F operator-(F a, F b) { return F::raw(fast::add(a.bits, neg(b.bits))); }
-GT3R_EE_INLINE F operator*(F a, F b) { return F::raw(fast::mul(a.bits, b.bits)); }
-GT3R_EE_INLINE F operator/(F a, F b) { return F::raw(fast::div(a.bits, b.bits)); }
-inline F operator-(F a) { return F::raw(neg(a.bits)); }
-inline F& operator+=(F& a, F b) { return a = a + b; }
-inline F& operator-=(F& a, F b) { return a = a - b; }
-inline F& operator*=(F& a, F b) { return a = a * b; }
-GT3R_EE_INLINE bool operator==(F a, F b) { return fast::key(a.bits) == fast::key(b.bits); }
-GT3R_EE_INLINE bool operator!=(F a, F b) { return fast::key(a.bits) != fast::key(b.bits); }
-GT3R_EE_INLINE bool operator<(F a, F b) { return fast::key(a.bits) < fast::key(b.bits); }
-GT3R_EE_INLINE bool operator<=(F a, F b) { return fast::key(a.bits) <= fast::key(b.bits); }
-GT3R_EE_INLINE bool operator>(F a, F b) { return fast::key(a.bits) > fast::key(b.bits); }
-GT3R_EE_INLINE bool operator>=(F a, F b) { return fast::key(a.bits) >= fast::key(b.bits); }
-inline F abs(F a) { return F::raw(abs(a.bits)); }
-GT3R_EE_INLINE F sqrt(F a) { return F::raw(fast::sqrt(a.bits)); } // sqrt(|a|)
-inline F rsqrt(F a, F b) { return F::raw(rsqrt(a.bits, b.bits)); } // a / sqrt(|b|)
-// The PS2's multiply-add: the product rounded first (an overflowed one, +-max, is the result).
-GT3R_EE_INLINE F madd(F acc, F b, F c) {
-    const F p = b * c;
-    return (p.bits & 0x7FFFFFFFu) == 0x7FFFFFFFu ? F::raw(ee::madd(acc.bits, b.bits, c.bits)) : acc + p;
+GT3R_EE_INLINE F operator+(F a, F b) { return F(a.v + b.v); }
+GT3R_EE_INLINE F operator-(F a, F b) { return F(a.v - b.v); }
+GT3R_EE_INLINE F operator*(F a, F b) { return F(a.v * b.v); }
+GT3R_EE_INLINE F operator/(F a, F b) { return F(a.v / b.v); }
+GT3R_EE_INLINE F operator-(F a) { return F(-a.v); }
+GT3R_EE_INLINE F& operator+=(F& a, F b) { return a = a + b; }
+GT3R_EE_INLINE F& operator-=(F& a, F b) { return a = a - b; }
+GT3R_EE_INLINE F& operator*=(F& a, F b) { return a = a * b; }
+GT3R_EE_INLINE bool operator==(F a, F b) { return a.v == b.v; }
+GT3R_EE_INLINE bool operator!=(F a, F b) { return a.v != b.v; }
+GT3R_EE_INLINE bool operator<(F a, F b) { return a.v < b.v; }
+GT3R_EE_INLINE bool operator<=(F a, F b) { return a.v <= b.v; }
+GT3R_EE_INLINE bool operator>(F a, F b) { return a.v > b.v; }
+GT3R_EE_INLINE bool operator>=(F a, F b) { return a.v >= b.v; }
+GT3R_EE_INLINE F abs(F a) { return F(shz_fabsf(a.v)); }
+GT3R_EE_INLINE F sqrt(F a) { return F(shz_sqrtf(shz_fabsf(a.v))); }        // sqrt(|a|)
+GT3R_EE_INLINE F rsqrt(F a, F b) { return F(a.v / shz_sqrtf(shz_fabsf(b.v))); } // a / sqrt(|b|)
+GT3R_EE_INLINE F madd(F acc, F b, F c) { return acc + b * c; }
+GT3R_EE_INLINE F msub(F acc, F b, F c) { return acc - b * c; }
+GT3R_EE_INLINE F max(F a, F b) { return a >= b ? a : b; }
+GT3R_EE_INLINE F min(F a, F b) { return a <= b ? a : b; }
+// Truncates toward zero and saturates, as the EE's cvt.w.s.
+GT3R_EE_INLINE s32 to_int(F a) {
+    if (a.v >= 2147483648.0f) return 0x7FFFFFFF;
+    if (a.v <= -2147483648.0f) return s32(0x80000000u);
+    return a.v == a.v ? s32(a.v) : 0x7FFFFFFF;
 }
-GT3R_EE_INLINE F msub(F acc, F b, F c) {
-    const F p = b * c;
-    return (p.bits & 0x7FFFFFFFu) == 0x7FFFFFFFu ? F::raw(ee::msub(acc.bits, b.bits, c.bits)) : acc - p;
-}
-inline F max(F a, F b) { return a >= b ? a : b; }
-inline F min(F a, F b) { return a <= b ? a : b; }
-GT3R_EE_INLINE s32 to_int(F a) { return fast::to_int(a.bits); }        // truncates, saturates
-GT3R_EE_INLINE F int_to_f(s32 v) { return F::raw(fast::from_int(v)); } // chopped to 24 bits
+GT3R_EE_INLINE F int_to_f(s32 v) { return F(float(v)); }
 
 // The sign of a side test (a (b - c)) - (d (e - f)), computed in this order (subtract, multiply, multiply, subtract),
 // told without computing it where it is certain, so a port can leave out a test that cannot pass (the outcome is the same;

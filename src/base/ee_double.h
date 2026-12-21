@@ -11,7 +11,7 @@
 //    folded into a sticky bit (the multiply's partial sticky bit as fp-bit has it); a result below the smallest normal is
 //    truncated into a denormal (or 0), not rounded;
 //  - a NaN result is whichever operand was a NaN (with b's sign flipped in a - b), Inf - Inf and Inf x 0 the NaN __thenan_df.
-// Integer arithmetic only, so the same on every host.
+// This port computes them as native doubles (ee_double.cpp): the rules above are the original's, no longer reproduced.
 
 #include "base/ee_float.h"
 

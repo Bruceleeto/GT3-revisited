@@ -16,7 +16,7 @@
 #   DISC=<iso>         disc image for `make run` (default: the .iso in disc/)
 #   V=1                show full command lines
 #
-# Needs: a C++20 compiler, Python 3, and SDL3 (3.4 or later) and zlib
+# Needs: the sh4zam submodule (git submodule update --init), a C++20 compiler, Python 3, and SDL3 (3.4 or later) and zlib
 # development files, 32-bit (i386).
 #
 
@@ -64,7 +64,7 @@ DEPS_CFLAGS := $(shell $(PKG_32) --cflags sdl3 zlib)
 DEPS_LIBS   := $(shell $(PKG_32) --libs sdl3 zlib)
 
 CPPFLAGS := -DGT3R_GLES=1 -DGT3R_BUILD_CONFIG='"$(CONFIG)"' \
-  -Isrc -I$(GEN) -isystem third_party/khronos -isystem third_party/stb $(DEPS_CFLAGS)
+  -Isrc -I$(GEN) -isystem third_party/khronos -isystem third_party/stb -isystem third_party/sh4zam/include $(DEPS_CFLAGS)
 CXXFLAGS := -std=c++20 $(ARCH) $(OPT) -Wall -Wextra -Wno-unused-parameter -MMD -MP
 LDLIBS   := $(DEPS_LIBS) -lm -pthread
 
