@@ -2655,7 +2655,7 @@ private:
             info("Current disc", "None");
         }
         action("Add a disc image...",
-               "Pick a .iso or .chd made from your own disc: it joins the disc library below and opens.", "",
+               "Pick a .iso made from your own disc: it joins the disc library below and opens.", "",
                [a] { a->show_open_dialog(); });
         if (!app.last_error().empty() && !app.failed_disc_path().empty())
             info("Last error", app.last_error(), elide_middle(app.failed_disc_path(), 77));

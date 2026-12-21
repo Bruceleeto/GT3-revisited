@@ -85,7 +85,7 @@ void set_window_icon(SDL_Window* window) {
 }
 
 const SDL_DialogFileFilter kDiscFilters[] = {
-    {"PS2 disc images", "iso;chd"},
+    {"PS2 disc images", "iso"},
     {"All files", "*"},
 };
 

@@ -23,7 +23,7 @@
 #include "../../third_party/dr_libs/dr_mp3.h"
 #define DR_FLAC_IMPLEMENTATION
 #define DR_FLAC_NO_STDIO
-// libchdr embeds its own dr_flac; keep this decoder's symbols local.
+// This decoder's symbols stay local to this file.
 #define DRFLAC_API static
 #define DRFLAC_PRIVATE static
 #include "../../third_party/dr_libs/dr_flac.h"

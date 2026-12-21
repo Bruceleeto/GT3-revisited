@@ -18,9 +18,9 @@ namespace gt3r {
 
 namespace {
 
-const char kOptions[] = R"(Usage: gt3r [disc.iso|disc.chd] [options]
+const char kOptions[] = R"(Usage: gt3r [disc.iso] [options]
 
-  disc.iso|disc.chd      a GT3 disc image (default: the one opened last)
+  disc.iso               a GT3 disc image (default: the one opened last)
   --screen <id>          open a screen instead of the game (ids below)
   --hub                  start in Developer options ([app] start = hub)
   --host                 start in Online battle hosting a session; its code is printed
