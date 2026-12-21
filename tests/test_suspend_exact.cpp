@@ -6,7 +6,6 @@
 
 #include "base/file.h"
 #include "base/gzip.h"
-#include "base/zstd.h"
 #include "disc/core_image.h"
 #include "disc/volume.h"
 #include "game/data/car_database.h"
@@ -2242,23 +2241,20 @@ TEST(suspend_exact_measurement) {
     std::printf("  SUSPEND_CODEC workload frames codec level compressed encode_ms decode_ms deterministic\n");
     auto codec_case = [&](const char* workload, const DirectFixture& fx, u32 frames) {
         const Bytes rec = synthetic_record_bytes(fx, frames);
-        auto run = [&](const char* codec, int level, bool zstd) {
+        auto run = [&](const char* codec, int level) {
             const auto t0 = std::chrono::steady_clock::now();
-            const Bytes packed = zstd ? deflate_zstd(rec, level) : deflate_zlib(rec, level);
+            const Bytes packed = deflate_zlib(rec, level);
             const auto t1 = std::chrono::steady_clock::now();
-            const Bytes unpacked = zstd ? inflate_zstd(packed, rec.size()) : inflate_zlib(packed, rec.size());
+            const Bytes unpacked = inflate_zlib(packed, rec.size());
             const auto t2 = std::chrono::steady_clock::now();
             CHECK(unpacked == rec);
-            const Bytes repeat = zstd ? deflate_zstd(rec, level) : deflate_zlib(rec, level);
+            const Bytes repeat = deflate_zlib(rec, level);
             std::printf("  SUSPEND_CODEC %s %u %s %d %zu %.3f %.3f %s\n", workload, frames, codec, level, packed.size(),
                         std::chrono::duration<double, std::milli>(t1 - t0).count(),
                         std::chrono::duration<double, std::milli>(t2 - t1).count(), repeat == packed ? "yes" : "no");
         };
-        run("zlib", 1, false);
-        run("zlib", 6, false);
-        run("zstd", 1, true);
-        run("zstd", 3, true);
-        if (full) run("zstd", 6, true);
+        run("zlib", 1);
+        run("zlib", 6);
     };
     for (u32 frames : lengths) {
         codec_case("machine-prefix", machine.fx, frames);

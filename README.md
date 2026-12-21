@@ -566,8 +566,8 @@ are in [CONTRIBUTING](CONTRIBUTING.md).
 ## Building
 
 This tree is being ported to the Sega Dreamcast; for now it builds on Linux
-only. Requirements: a C++20 compiler, Python 3, and SDL3 (3.4 or later), zlib
-and zstd development files.
+only. Requirements: a C++20 compiler, Python 3, and 32-bit (i386) SDL3 (3.4
+or later) and zlib development files.
 
 ```bash
 make -j8          # build/linux/gt3r

@@ -239,8 +239,8 @@ TEST(suspend_ux_background_episode) {
         CHECK(!ep.take_capture(f));
         CHECK(!ep.attempted);
     }
-    // Measurement-gated writer policy: zstd-3 for explicit manual captures, zlib-1 for mobile background episodes.
-    CHECK(suspend_ux::manual_compression_codec() == sim::exact::suspend::Compression::Zstd);
+    // Writer policy: zlib-3 for explicit manual captures, zlib-1 for mobile background episodes.
+    CHECK(suspend_ux::manual_compression_codec() == sim::exact::suspend::Compression::Zlib);
     CHECK(suspend_ux::manual_compression_level() == 3);
     CHECK(suspend_ux::background_compression_codec() == sim::exact::suspend::Compression::Zlib);
     CHECK(suspend_ux::background_compression_level() >= 1 && suspend_ux::background_compression_level() <= 9);

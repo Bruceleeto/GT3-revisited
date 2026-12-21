@@ -26,10 +26,9 @@ inline const char* manual_capture_menu_item() { return "Suspend & exit"; }
 // WILL and DID_ENTER_BACKGROUND arrive back to back, after which the process blocks and can be killed with no further frame,
 // so the race is saved inside the event itself, once for each time the game goes to the background, whichever comes first.
 
-// Writer codec policy, fixed by measurement. Explicit manual captures use zstd-3: it is materially
-// smaller than zlib-6 and several times faster across first-minutes through 24 h synthetic prefixes.
-// Mobile background captures keep zlib-1: zstd-1 is faster but misses the size-regression gate.
-inline sim::exact::suspend::Compression manual_compression_codec() { return sim::exact::suspend::Compression::Zstd; }
+// Writer codec policy: zlib for every capture (no zstd in this build). Manual captures zlib-3,
+// mobile background captures zlib-1.
+inline sim::exact::suspend::Compression manual_compression_codec() { return sim::exact::suspend::Compression::Zlib; }
 inline int manual_compression_level() { return 3; }
 inline sim::exact::suspend::Compression background_compression_codec() { return sim::exact::suspend::Compression::Zlib; }
 inline int background_compression_level() { return 1; }

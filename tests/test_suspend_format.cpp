@@ -297,26 +297,6 @@ TEST(suspend_container_rejects_semantic_directory_corruption) {
     CHECK(throws_format([&] { xs::parse_container(compression); }));
 }
 
-TEST(suspend_container_zstd_round_trip) {
-    std::array<xs::WriteChunk,2> chunks = {{
-        {xs::tag("GTID"),1,true,false,xs::encode_identity(identity_fixture())},
-        {xs::tag("GRCP"),1,true,true,Bytes(8192,0)},
-    }};
-    for (size_t k = 0; k < chunks[1].decoded.size(); ++k) chunks[1].decoded[k] = u8((k * 31 + k / 17) & 0xff);
-    const Bytes file = xs::write_container(chunks, 3, xs::Compression::Zstd);
-    const std::vector<xs::DirectoryEntry> dir = xs::parse_container_directory(file);
-    CHECK(dir.size() == 2);
-    if (dir.size() != 2) return;
-    CHECK(dir[1].compression == u16(xs::Compression::Zstd));
-    const xs::Container box = xs::parse_container(file);
-    CHECK(box.require(xs::tag("GRCP")).payload == chunks[1].decoded);
-    CHECK(box.require(xs::tag("GRCP")).compression == u16(xs::Compression::Zstd));
-    const Bytes again = xs::write_container(chunks, 3, xs::Compression::Zstd);
-    CHECK(again == file);
-}
-
-
-
 TEST(suspend_mode_matrix) {
     using race::suspend::UiKind;
     CHECK(race::suspend::ui_kind_for_launch_mode("single_race") == UiKind::SingleRace);

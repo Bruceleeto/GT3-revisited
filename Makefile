@@ -16,8 +16,8 @@
 #   DISC=<iso>         disc image for `make run` (default: the .iso in disc/)
 #   V=1                show full command lines
 #
-# Needs: a C++20 compiler, Python 3, and SDL3 (3.4 or later), zlib and zstd
-# development files.
+# Needs: a C++20 compiler, Python 3, and SDL3 (3.4 or later) and zlib
+# development files, 32-bit (i386).
 #
 
 PLATFORM ?= linux
@@ -57,12 +57,15 @@ else
   CONFIG := Release
 endif
 
-DEPS_CFLAGS := $(shell $(PKG) --cflags sdl3 zlib libzstd)
-DEPS_LIBS   := $(shell $(PKG) --libs sdl3 zlib libzstd)
+# 32-bit, like the Dreamcast.
+ARCH        := -m32 -msse2 -mfpmath=sse
+PKG_32      := PKG_CONFIG_LIBDIR=/usr/lib/i386-linux-gnu/pkgconfig:/usr/share/pkgconfig $(PKG)
+DEPS_CFLAGS := $(shell $(PKG_32) --cflags sdl3 zlib)
+DEPS_LIBS   := $(shell $(PKG_32) --libs sdl3 zlib)
 
 CPPFLAGS := -DGT3R_GLES=1 -DGT3R_BUILD_CONFIG='"$(CONFIG)"' \
   -Isrc -I$(GEN) -isystem third_party/khronos -isystem third_party/stb $(DEPS_CFLAGS)
-CXXFLAGS := -std=c++20 $(OPT) -Wall -Wextra -Wno-unused-parameter -MMD -MP
+CXXFLAGS := -std=c++20 $(ARCH) $(OPT) -Wall -Wextra -Wno-unused-parameter -MMD -MP
 LDLIBS   := $(DEPS_LIBS) -lm -pthread
 
 # ---- sources -----------------------------------------------------------------
@@ -108,15 +111,15 @@ all: $(EXE)
 
 $(EXE): $(APP_OBJ) $(ENGINE_OBJ)
 	$(call say,LINK,$@)
-	$(Q)$(CXX) $(OPT) -o $@ $^ $(LDLIBS)
+	$(Q)$(CXX) $(ARCH) $(OPT) -o $@ $^ $(LDLIBS)
 
 $(TESTS): $(sort $(TEST_OBJ) $(ENGINE_OBJ))
 	$(call say,LINK,$@)
-	$(Q)$(CXX) $(OPT) -o $@ $^ $(LDLIBS)
+	$(Q)$(CXX) $(ARCH) $(OPT) -o $@ $^ $(LDLIBS)
 
 $(TOOL): $(TOOL_OBJ) $(ENGINE_OBJ)
 	$(call say,LINK,$@)
-	$(Q)$(CXX) $(OPT) -o $@ $^ $(LDLIBS)
+	$(Q)$(CXX) $(ARCH) $(OPT) -o $@ $^ $(LDLIBS)
 
 $(OBJ)/src/app/app.o: CPPFLAGS += -DGT3R_WINDOW_ICON
 $(TEST_OBJ): CPPFLAGS += -DGT3R_SOURCE_DIR='"$(CURDIR)"'

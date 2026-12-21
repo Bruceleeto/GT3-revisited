@@ -1,9 +1,7 @@
 #include "sim/exact/suspend_container.h"
 
 #include "base/gzip.h"
-#include "base/zstd.h"
 
-#include <zstd.h>
 
 #include <zlib.h>
 
@@ -67,11 +65,8 @@ Bytes write_container(std::span<const WriteChunk> chunks, int compression_level,
                       const ContainerFormat& format) {
     require(!chunks.empty(), "suspend container needs chunks");
     require(chunks.size() <= kMaxChunks, "too many suspend chunks");
-    require(compression == Compression::Zlib || compression == Compression::Zstd, "suspend chunks need a compression codec");
-    if (compression == Compression::Zlib)
-        require(compression_level >= 1 && compression_level <= 9, "suspend compression level outside zlib's 1..9");
-    else
-        require(compression_level >= 1 && compression_level <= ZSTD_maxCLevel(), "suspend compression level outside zstd's range");
+    require(compression == Compression::Zlib, "suspend chunks need zlib (no zstd in this build)");
+    require(compression_level >= 1 && compression_level <= 9, "suspend compression level outside zlib's 1..9");
     const u64 header_bytes = kHeaderFixedBytes + kDirectoryEntryBytes * u64(chunks.size());
     std::vector<std::pair<const WriteChunk*, Bytes>> payloads;
     payloads.reserve(chunks.size());
@@ -82,8 +77,7 @@ Bytes write_container(std::span<const WriteChunk> chunks, int compression_level,
                 "suspend chunk decoded payload too large");
         Bytes stored;
         if (!c.compress) stored = c.decoded;
-        else if (compression == Compression::Zlib) stored = deflate_zlib(c.decoded, compression_level);
-        else stored = deflate_zstd(c.decoded, compression_level);
+        else stored = deflate_zlib(c.decoded, compression_level);
         total += stored.size();
         require(total <= kMaxContainerBytes, "suspend container too large");
         payloads.emplace_back(&c, std::move(stored));
@@ -205,7 +199,7 @@ Bytes decode_container_chunk(ByteSpan file, const DirectoryEntry& x, const Conta
     Bytes decoded;
     if (!x.compressed) decoded = Bytes(stored.begin(), stored.end());
     else if (x.compression == u16(Compression::Zlib)) decoded = inflate_zlib(stored, size_t(x.decoded_bytes));
-    else if (x.compression == u16(Compression::Zstd)) decoded = inflate_zstd(stored, size_t(x.decoded_bytes));
+    else if (x.compression == u16(Compression::Zstd)) throw FormatError("zstd suspend chunks are not supported in this build");
     else throw FormatError("unknown suspend chunk compression");
     require(decoded.size() == x.decoded_bytes, "suspend decoded size mismatch");
     require(crc32_ieee(decoded) == x.crc, "suspend chunk CRC mismatch");
