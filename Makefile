@@ -5,6 +5,7 @@
 #   make run           build, then run it on the disc image in disc/
 #   make tests         build the unit tests -> build/linux/gt3r_tests
 #   make gt3tool       build the disc tools -> build/linux/gt3tool
+#   make diffharness   the original's routines beside ours -> build/linux/gt3r_diffharness
 #   make assets        extract the disc's files into pc/ (git-ignored)
 #   make check         build and run the unit tests
 #   make clean         remove build/linux/
@@ -39,6 +40,7 @@ OBJ   := $(BUILD)/obj
 EXE   := $(BUILD)/gt3r
 TESTS := $(BUILD)/gt3r_tests
 TOOL  := $(BUILD)/gt3tool
+DIFF  := $(BUILD)/gt3r_diffharness
 
 ifeq ($(V),1)
   Q :=
@@ -86,6 +88,9 @@ TEST_SRC := $(sort $(wildcard tests/*.cpp)) \
 # The disc tools.
 TOOL_SRC := $(sort $(wildcard tools/gt3tool/*.cpp))
 
+# The differential harness (docs/dev/DIFF_HARNESS.md): never part of the game.
+DIFF_SRC := $(sort $(wildcard tools/diffharness/*.cpp))
+
 # Generated: the version, the build information, the UI fonts (Barlow and
 # PromptFont, SIL OFL 1.1), the window icon.
 VERSION_H  := $(GEN)/gt3r_version.h
@@ -104,10 +109,11 @@ ENGINE_OBJ := $(call obj,$(ENGINE) $(BUILD_INFO) $(FONTS_CPP))
 APP_OBJ    := $(call obj,$(APP) $(ICON_CPP))
 TEST_OBJ   := $(call obj,$(TEST_SRC))
 TOOL_OBJ   := $(call obj,$(TOOL_SRC))
+DIFF_OBJ   := $(call obj,$(DIFF_SRC))
 
 # ---- rules -------------------------------------------------------------------
 
-.PHONY: all run tests check gt3tool assets clean FORCE
+.PHONY: all run tests check gt3tool diffharness assets clean FORCE
 all: $(EXE)
 
 $(EXE): $(APP_OBJ) $(ENGINE_OBJ)
@@ -122,6 +128,11 @@ $(TOOL): $(TOOL_OBJ) $(ENGINE_OBJ)
 	$(call say,LINK,$@)
 	$(Q)$(CXX) $(ARCH) $(OPT) -o $@ $^ $(LDLIBS)
 
+$(DIFF): $(DIFF_OBJ) $(ENGINE_OBJ)
+	$(call say,LINK,$@)
+	$(Q)$(CXX) $(ARCH) $(OPT) -o $@ $^ $(LDLIBS) -ldl
+
+$(DIFF_OBJ): CPPFLAGS += -Itools/diffharness
 $(OBJ)/src/app/app.o: CPPFLAGS += -DGT3R_WINDOW_ICON
 $(TEST_OBJ): CPPFLAGS += -DGT3R_SOURCE_DIR='"$(CURDIR)"'
 
@@ -171,6 +182,7 @@ assets: $(TOOL)
 
 tests: $(TESTS)
 gt3tool: $(TOOL)
+diffharness: $(DIFF)
 check: $(TESTS)
 	./$(TESTS) -j auto
 
