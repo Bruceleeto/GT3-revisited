@@ -1,5 +1,5 @@
 // The build information's text (base/build_info.h): the log's first lines, --version and the crash note's line. How it
-// is resolved: tests/cmake/test_build_info.cmake. No game data.
+// is resolved: tools/build_info.py. No game data.
 
 #include "test_framework.h"
 

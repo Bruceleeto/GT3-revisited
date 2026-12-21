@@ -4,6 +4,7 @@
 #   make               build the game -> build/linux/gt3r
 #   make run           build, then run it on the disc image in disc/
 #   make tests         build the unit tests -> build/linux/gt3r_tests
+#   make gt3tool       build the disc tools -> build/linux/gt3tool
 #   make check         build and run the unit tests
 #   make clean         remove build/linux/
 #
@@ -36,6 +37,7 @@ GEN   := $(BUILD)/gen
 OBJ   := $(BUILD)/obj
 EXE   := $(BUILD)/gt3r
 TESTS := $(BUILD)/gt3r_tests
+TOOL  := $(BUILD)/gt3tool
 
 ifeq ($(V),1)
   Q :=
@@ -77,8 +79,11 @@ TEST_SRC := $(sort $(wildcard tests/*.cpp)) \
   src/app/replay_timeline.cpp src/app/replay_scrubber.cpp src/app/video_export.cpp \
   src/app/suspend_probe.cpp src/app/suspend_ux.cpp
 
+# The disc tools.
+TOOL_SRC := $(sort $(wildcard tools/gt3tool/*.cpp))
+
 # Generated: the version, the build information, the UI fonts (Barlow and
-# PromptFont, SIL OFL 1.1).
+# PromptFont, SIL OFL 1.1), the window icon.
 VERSION_H  := $(GEN)/gt3r_version.h
 BUILD_INFO := $(GEN)/build_info_data.cpp
 FONTS_CPP  := $(GEN)/ui_font_data.cpp
@@ -86,16 +91,19 @@ FONTS := \
   kBody=third_party/fonts/barlow/BarlowSemiCondensed-Medium.ttf \
   kTitle=third_party/fonts/barlow/BarlowCondensed-SemiBold.ttf \
   kPrompt=third_party/fonts/promptfont/promptfont.ttf
+ICON_CPP := $(GEN)/window_icon_data.cpp
+ICON     := packaging/icon_256.png
 
 obj = $(patsubst %.cpp,$(OBJ)/%.o,$(1))
 
 ENGINE_OBJ := $(call obj,$(ENGINE) $(BUILD_INFO) $(FONTS_CPP))
-APP_OBJ    := $(call obj,$(APP))
+APP_OBJ    := $(call obj,$(APP) $(ICON_CPP))
 TEST_OBJ   := $(call obj,$(TEST_SRC))
+TOOL_OBJ   := $(call obj,$(TOOL_SRC))
 
 # ---- rules -------------------------------------------------------------------
 
-.PHONY: all run tests check clean FORCE
+.PHONY: all run tests check gt3tool clean FORCE
 all: $(EXE)
 
 $(EXE): $(APP_OBJ) $(ENGINE_OBJ)
@@ -106,6 +114,11 @@ $(TESTS): $(sort $(TEST_OBJ) $(ENGINE_OBJ))
 	$(call say,LINK,$@)
 	$(Q)$(CXX) $(OPT) -o $@ $^ $(LDLIBS)
 
+$(TOOL): $(TOOL_OBJ) $(ENGINE_OBJ)
+	$(call say,LINK,$@)
+	$(Q)$(CXX) $(OPT) -o $@ $^ $(LDLIBS)
+
+$(OBJ)/src/app/app.o: CPPFLAGS += -DGT3R_WINDOW_ICON
 $(TEST_OBJ): CPPFLAGS += -DGT3R_SOURCE_DIR='"$(CURDIR)"'
 
 $(OBJ)/%.o: %.cpp | $(VERSION_H)
@@ -128,6 +141,11 @@ $(FONTS_CPP): tools/embed_files.py $(foreach f,$(FONTS),$(lastword $(subst =, ,$
 	$(Q)mkdir -p $(dir $@)
 	$(Q)$(PYTHON) tools/embed_files.py $@ gt3r::font_data $(FONTS)
 
+$(ICON_CPP): tools/embed_files.py $(ICON)
+	$(call say,GEN,$@)
+	$(Q)mkdir -p $(dir $@)
+	$(Q)$(PYTHON) tools/embed_files.py $@ gt3r::icon_data kWindowIcon=$(ICON)
+
 $(OBJ)/$(GEN)/%.o: $(GEN)/%.cpp | $(VERSION_H)
 	$(call say,CXX,$<)
 	$(Q)mkdir -p $(dir $@)
@@ -138,6 +156,7 @@ run: $(EXE)
 	./$(EXE) "$${DISC:-$$(ls disc/*.iso | head -n1)}"
 
 tests: $(TESTS)
+gt3tool: $(TOOL)
 check: $(TESTS)
 	./$(TESTS) -j auto
 

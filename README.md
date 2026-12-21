@@ -565,51 +565,18 @@ are in [CONTRIBUTING](CONTRIBUTING.md).
 
 ## Building
 
-Requirements: CMake 3.21 or later, a C++20 compiler, and SDL3 (3.4 or
-later). zlib is optional. If SDL3 or zlib is not installed, CMake fetches and
-builds it.
+This tree is being ported to the Sega Dreamcast; for now it builds on Linux
+only. Requirements: a C++20 compiler, Python 3, and SDL3 (3.4 or later), zlib
+and zstd development files.
 
 ```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-```
-```bash
-cmake --build build -j
+make -j8          # build/linux/gt3r
+make run          # runs it on the .iso in disc/ (DISC=<image> for another)
+make tests        # build/linux/gt3r_tests; GT3R_DISC=<image> also runs the disc tests
+make gt3tool      # build/linux/gt3tool (disc tools)
 ```
 
-- **macOS**: `brew install sdl3 cmake` first, to skip the source build.
-  Produces `build/gt3r.app`. If linking fails with "unknown architecture"
-  in a `.tbd` file, your linker is older than your SDK: update Xcode / the
-  Command Line Tools, or point `-DCMAKE_OSX_SYSROOT` at an older SDK.
-- **Windows**: Visual Studio 2022 or later. `cmake -S . -B build` then build
-  `gt3r`. SDL3 is fetched automatically, or install it with vcpkg. 3D uses
-  Vulkan, or OpenGL ES 3.0 on GPUs without it: the driver's, or ANGLE's when
-  `-DGT3R_ANGLE_DIR=<folder>` points at a folder with its DLLs and license
-  (`pwsh packaging/angle.ps1` builds them into `angle\` with vcpkg;
-  [RENDERING](docs/dev/RENDERING.md#opengl-es)).
-- **Linux**: install your distro's SDL3 development package, or let CMake
-  fetch and build it. Building SDL needs its window, audio and input
-  headers; on Debian / Ubuntu (tested on Ubuntu 24.04):
-  ```bash
-  sudo apt install build-essential cmake ninja-build pkg-config zlib1g-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev libxfixes-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl-dev libgl-dev libvulkan-dev libdrm-dev libgbm-dev libasound2-dev libpulse-dev libpipewire-0.3-dev libudev-dev libdbus-1-dev libibus-1.0-dev libusb-1.0-0-dev
-  ```
-  The 3D renderer uses Vulkan: install your GPU's Vulkan driver (Mesa's
-  `mesa-vulkan-drivers` on AMD / Intel).
-- **Android**: see [android/README.md](android/README.md).
-- **iOS** (on a Mac with Xcode): CMake's Xcode generator, signed with your own
-  team ID and a bundle identifier of your own (a free Apple ID works):
-  ```bash
-  cmake -S . -B build-ios -G Xcode -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 -DGT3R_IOS_TEAM=<team ID> -DGT3R_IOS_BUNDLE_ID=<com.you.gt3r>
-  ```
-  Then open `build-ios/GT3Revisited.xcodeproj`, choose the `gt3r` scheme and
-  your device, and Run. Where to find the team ID, the device's Developer
-  Mode, installing from the command line and the simulator:
-  [PLATFORMS](docs/dev/PLATFORMS.md#ios).
-
-Targets: `gt3r` (the game), `gt3tool` (disc tools), `gt3r-relay` (online
-relay server) and `gt3r_tests` (unit tests). Run the unit tests with `ctest --test-dir build`; set
-`GT3R_DISC=/path/to/image.iso` to also run the tests that need game data.
-Packaging and per-platform notes: [PLATFORMS](docs/dev/PLATFORMS.md). Please
-read [CONTRIBUTING](CONTRIBUTING.md) before sending changes.
+3D is drawn with OpenGL ES 3.0, in a 640x480 window (the Dreamcast's output).
 
 ### Command line
 
