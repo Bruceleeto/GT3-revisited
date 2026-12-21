@@ -3,6 +3,7 @@
 #include "tool.h"
 
 #include "disc/core_image.h"
+#include "disc/iso9660.h"
 #include "formats/ads.h"
 #include "formats/bgm_index.h"
 #include "formats/png_writer.h"
@@ -57,6 +58,16 @@ int cmd_extract(Disc& disc, const Args& a) {
     }
     std::printf("extracted %zu files\n", n);
     return 0;
+}
+
+// A file of the disc's own file system (beside GT3.VOL), as it is.
+int cmd_iso_file(Disc& disc, const Args& a) {
+    const std::optional<Iso9660::Entry> e = disc.iso().find(a[0]);
+    if (!e || e->is_dir) {
+        std::fprintf(stderr, "no file %s on the disc\n", a[0].c_str());
+        return 1;
+    }
+    return save(a[1], disc.iso().read(*e)) ? 0 : 1;
 }
 
 #ifdef GT3R_PROGRAM_TOOLS
@@ -117,6 +128,8 @@ GT3TOOL_COMMAND(info, "info", "", "identify the disc", 0, cmd_info);
 GT3TOOL_COMMAND(ls, "ls", "[dir]", "list GT3.VOL contents", 0, cmd_ls);
 GT3TOOL_COMMAND(extract, "extract", "<prefix> <outdir>", "extract VOL files under prefix (decompressed)", 2,
                 cmd_extract);
+GT3TOOL_COMMAND(iso_file, "iso-file", "<name> <out>", "copy a file of the disc's file system (e.g. CORE.GT3)", 2,
+                cmd_iso_file);
 #ifdef GT3R_PROGRAM_TOOLS
 GT3TOOL_COMMAND(core, "core", "<out.bin>", "write the unpacked game program", 1, cmd_core);
 #endif

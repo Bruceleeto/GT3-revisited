@@ -5,6 +5,7 @@
 #   make run           build, then run it on the disc image in disc/
 #   make tests         build the unit tests -> build/linux/gt3r_tests
 #   make gt3tool       build the disc tools -> build/linux/gt3tool
+#   make assets        extract the disc's files into pc/ (git-ignored)
 #   make check         build and run the unit tests
 #   make clean         remove build/linux/
 #
@@ -106,7 +107,7 @@ TOOL_OBJ   := $(call obj,$(TOOL_SRC))
 
 # ---- rules -------------------------------------------------------------------
 
-.PHONY: all run tests check gt3tool clean FORCE
+.PHONY: all run tests check gt3tool assets clean FORCE
 all: $(EXE)
 
 $(EXE): $(APP_OBJ) $(ENGINE_OBJ)
@@ -157,6 +158,16 @@ $(OBJ)/$(GEN)/%.o: $(GEN)/%.cpp | $(VERSION_H)
 # (the name may have spaces: found by the shell, not make)
 run: $(EXE)
 	./$(EXE) "$${DISC:-$$(ls disc/*.iso | head -n1)}"
+
+# pc/vol: GT3.VOL's files, decompressed; pc/root: CORE.GT3 as it is. Left on
+# the disc: movies (stream/) and music (bgm/), until something can use them.
+ASSET_DIRS := advertise cameras cars courses database demo font gadget gameconf \
+  logger menu music race replay sound text tire wheel
+assets: $(TOOL)
+	@disc="$${DISC:-$$(ls disc/*.iso | head -n1)}"; set -e; \
+	for d in $(ASSET_DIRS); do printf '  %-6s %s\n' VOL "$$d/"; ./$(TOOL) extract "$$disc" "$$d/" pc/vol >/dev/null 2>&1 || { echo "failed: $$d/"; exit 1; }; done; \
+	printf '  %-6s %s\n' ISO CORE.GT3; ./$(TOOL) iso-file "$$disc" CORE.GT3 pc/root/CORE.GT3 >/dev/null 2>&1 || { echo "failed: CORE.GT3"; exit 1; }
+	@echo "left on the disc: stream/ (movies), bgm/ (music)"
 
 tests: $(TESTS)
 gt3tool: $(TOOL)
