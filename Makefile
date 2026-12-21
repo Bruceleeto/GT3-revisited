@@ -1,0 +1,147 @@
+#
+# GT3 Revisited - one top-level Makefile
+#
+#   make               build the game -> build/linux/gt3r
+#   make run           build, then run it on the disc image in disc/
+#   make tests         build the unit tests -> build/linux/gt3r_tests
+#   make check         build and run the unit tests
+#   make clean         remove build/linux/
+#
+# Everything is compiled and linked straight into each executable: no static
+# libraries, no CMake, no downloads.
+#
+# Options:
+#   DEBUG=1            debug build (-O0 -g)
+#   DISC=<iso>         disc image for `make run` (default: the .iso in disc/)
+#   V=1                show full command lines
+#
+# Needs: a C++20 compiler, Python 3, and SDL3 (3.4 or later), zlib and zstd
+# development files.
+#
+
+PLATFORM ?= linux
+DEBUG    ?= 0
+VERSION  := 0.9.7
+
+ifneq ($(PLATFORM),linux)
+  $(error PLATFORM must be linux)
+endif
+
+CXX     ?= g++
+PYTHON  ?= python3
+PKG     ?= pkg-config
+
+BUILD := build/$(PLATFORM)
+GEN   := $(BUILD)/gen
+OBJ   := $(BUILD)/obj
+EXE   := $(BUILD)/gt3r
+TESTS := $(BUILD)/gt3r_tests
+
+ifeq ($(V),1)
+  Q :=
+  say :=
+else
+  Q := @
+  say = @printf '  %-6s %s\n' $(1) $(2);
+endif
+
+# ---- flags -------------------------------------------------------------------
+
+ifeq ($(DEBUG),1)
+  OPT    := -O0 -g
+  CONFIG := Debug
+else
+  OPT    := -O2 -DNDEBUG
+  CONFIG := Release
+endif
+
+DEPS_CFLAGS := $(shell $(PKG) --cflags sdl3 zlib libzstd)
+DEPS_LIBS   := $(shell $(PKG) --libs sdl3 zlib libzstd)
+
+CPPFLAGS := -DGT3R_GLES=1 -DGT3R_BUILD_CONFIG='"$(CONFIG)"' \
+  -Isrc -I$(GEN) -isystem third_party/khronos -isystem third_party/stb $(DEPS_CFLAGS)
+CXXFLAGS := -std=c++20 $(OPT) -Wall -Wextra -Wno-unused-parameter -MMD -MP
+LDLIBS   := $(DEPS_LIBS) -lm -pthread
+
+# ---- sources -----------------------------------------------------------------
+
+# The engine: every source under src/ except the app's (screens register
+# themselves, so the app's files go into the executable that wants them).
+ENGINE := $(sort $(shell find src -name '*.cpp' -not -path 'src/app/*'))
+APP    := $(sort $(wildcard src/app/*.cpp))
+
+# The unit tests, with the app files they test.
+TEST_SRC := $(sort $(wildcard tests/*.cpp)) \
+  src/app/ui.cpp src/app/ui_font.cpp src/app/button_prompts.cpp src/app/menu_widgets.cpp \
+  src/app/online_lobby.cpp src/app/text_keyboard.cpp src/app/screen_touch_overlay.cpp \
+  src/app/replay_timeline.cpp src/app/replay_scrubber.cpp src/app/video_export.cpp \
+  src/app/suspend_probe.cpp src/app/suspend_ux.cpp
+
+# Generated: the version, the build information, the UI fonts (Barlow and
+# PromptFont, SIL OFL 1.1).
+VERSION_H  := $(GEN)/gt3r_version.h
+BUILD_INFO := $(GEN)/build_info_data.cpp
+FONTS_CPP  := $(GEN)/ui_font_data.cpp
+FONTS := \
+  kBody=third_party/fonts/barlow/BarlowSemiCondensed-Medium.ttf \
+  kTitle=third_party/fonts/barlow/BarlowCondensed-SemiBold.ttf \
+  kPrompt=third_party/fonts/promptfont/promptfont.ttf
+
+obj = $(patsubst %.cpp,$(OBJ)/%.o,$(1))
+
+ENGINE_OBJ := $(call obj,$(ENGINE) $(BUILD_INFO) $(FONTS_CPP))
+APP_OBJ    := $(call obj,$(APP))
+TEST_OBJ   := $(call obj,$(TEST_SRC))
+
+# ---- rules -------------------------------------------------------------------
+
+.PHONY: all run tests check clean FORCE
+all: $(EXE)
+
+$(EXE): $(APP_OBJ) $(ENGINE_OBJ)
+	$(call say,LINK,$@)
+	$(Q)$(CXX) $(OPT) -o $@ $^ $(LDLIBS)
+
+$(TESTS): $(sort $(TEST_OBJ) $(ENGINE_OBJ))
+	$(call say,LINK,$@)
+	$(Q)$(CXX) $(OPT) -o $@ $^ $(LDLIBS)
+
+$(TEST_OBJ): CPPFLAGS += -DGT3R_SOURCE_DIR='"$(CURDIR)"'
+
+$(OBJ)/%.o: %.cpp | $(VERSION_H)
+	$(call say,CXX,$<)
+	$(Q)mkdir -p $(dir $@)
+	$(Q)$(CXX) $(CPPFLAGS) $(CXXFLAGS) -c -o $@ $<
+
+$(VERSION_H):
+	$(Q)mkdir -p $(dir $@)
+	$(Q)printf '#pragma once\n#define GT3R_VERSION "%s"\n#define GT3R_VERSION_MAJOR %s\n#define GT3R_VERSION_MINOR %s\n#define GT3R_VERSION_PATCH %s\n' \
+	  $(VERSION) $(subst ., ,$(VERSION)) > $@
+
+# Checked on every build; rewritten only when the tree's state changed.
+$(BUILD_INFO): FORCE
+	$(Q)mkdir -p $(dir $@)
+	$(Q)$(PYTHON) tools/build_info.py $@ $(CONFIG)
+
+$(FONTS_CPP): tools/embed_files.py $(foreach f,$(FONTS),$(lastword $(subst =, ,$(f))))
+	$(call say,GEN,$@)
+	$(Q)mkdir -p $(dir $@)
+	$(Q)$(PYTHON) tools/embed_files.py $@ gt3r::font_data $(FONTS)
+
+$(OBJ)/$(GEN)/%.o: $(GEN)/%.cpp | $(VERSION_H)
+	$(call say,CXX,$<)
+	$(Q)mkdir -p $(dir $@)
+	$(Q)$(CXX) $(CPPFLAGS) $(CXXFLAGS) -c -o $@ $<
+
+# (the name may have spaces: found by the shell, not make)
+run: $(EXE)
+	./$(EXE) "$${DISC:-$$(ls disc/*.iso | head -n1)}"
+
+tests: $(TESTS)
+check: $(TESTS)
+	./$(TESTS) -j auto
+
+clean:
+	rm -rf $(BUILD)
+
+-include $(shell find $(OBJ) -name '*.d' 2>/dev/null)

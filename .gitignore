@@ -34,3 +34,6 @@ dist/
 # Local agent settings and reference PDFs
 .claude/
 *.pdf
+
+# local notes for Claude
+CLAUDE.md
