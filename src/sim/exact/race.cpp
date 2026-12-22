@@ -102,10 +102,10 @@ std::shared_ptr<const RaceCourse> RaceCourse::load(ByteSpan file, const ProgramD
     const course::CourseFile cf = course::CourseFile::parse(file);
     const ByteSpan road = cf.section(file, 28);
     if (road.empty()) throw std::runtime_error("course: no road block (slot 28)");
-    c->road = course::Road::parse(road);
+    c->road = course::Road::shared(road);
     // Every per-surface table the race reads has 16 entries (a wheel's surface index is its triangle's material byte, or 12 ..
     // 14 for the alternate materials): a course with a material past them would have the program read past its tables.
-    for (const course::RoadSegment& seg : c->road.segments)
+    for (const course::RoadSegment& seg : c->road->segments)
         for (const course::RoadTriangle& t : seg.triangles)
             if (u8(t.material) >= 16) throw std::runtime_error("course: a road material past the program's surface tables");
     const ByteSpan lines = cf.section(file, 31);
@@ -115,9 +115,9 @@ std::shared_ptr<const RaceCourse> RaceCourse::load(ByteSpan file, const ProgramD
     const ByteSpan env = cf.section(file, 32);
     c->env.assign(env.begin(), env.end());
     if (!c->env.empty()) effect_params(c->env, d);
-    c->ground = std::make_unique<CourseGround>(c->road);
-    c->query = std::make_unique<CourseQuery>(c->road);
-    c->collision = std::make_unique<sim::CourseCollision>(c->road);
+    c->ground = std::make_unique<CourseGround>(*c->road);
+    c->query = std::make_unique<CourseQuery>(*c->road);
+    c->collision = std::make_unique<sim::CourseCollision>(*c->road);
     c->ai = ai_course_setup(*c->query, c->has_lines ? &c->lines : nullptr, d);
     return c;
 }
@@ -152,7 +152,7 @@ ExactRace::ExactRace(const RaceSetup& s) {
     f.behaviour = how;
     f.kind = kind_;
     f.course = course_->query.get();
-    f.split = F(course_->road.start_distance);
+    f.split = F(course_->road->start_distance);
     f.start_type = s.start_type;
     f.laps = race_laps(kind_, cfg_, s.battle_laps);
     for (size_t k = 0; k < 3; ++k) f.config[k] = cfg_[k];

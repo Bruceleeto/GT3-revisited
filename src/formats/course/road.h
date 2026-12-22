@@ -34,6 +34,7 @@
 
 #include <array>
 #include <optional>
+#include <memory>
 #include <vector>
 
 namespace gt3r::course {
@@ -135,6 +136,8 @@ struct Road {
 
     // `data` must start with "GTRW".
     static Road parse(ByteSpan data);
+    // The same, one parse per road block in use: the race's physics and its Track read the same course's road.
+    static std::shared_ptr<const Road> shared(ByteSpan data);
 
     size_t triangle_count() const;
     // Height of the road surface under (x, z), taking the highest triangle

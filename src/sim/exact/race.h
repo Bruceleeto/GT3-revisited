@@ -56,7 +56,7 @@ void install_exact_snapshot(ExactRace& race, const ExactRaceSnapshot& state);
 
 // A course as a race reads it, parsed and built once and shared (by every race on it and every copy of a race).
 struct RaceCourse {
-    course::Road road;       // slot 28 (GTRW)
+    std::shared_ptr<const course::Road> road; // slot 28 (GTRW; Road::shared: the same one the race's Track reads)
     course::AiLines lines;   // slot 31
     bool has_lines = false;
     course::DriverSets sets; // slots 37-40

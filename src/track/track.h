@@ -120,13 +120,14 @@ public:
     static std::unique_ptr<Track> from_course_file(ByteSpan data, std::string label = {});
     // From a decoded road (and optional AI lines); used by tests.
     Track(course::Road road, course::AiLines ai = {}, std::string label = {});
+    Track(std::shared_ptr<const course::Road> road, course::AiLines ai = {}, std::string label = {});
     ~Track() override;
 
     Track(const Track&) = delete;
     Track& operator=(const Track&) = delete;
 
     const std::string& label() const { return label_; }
-    const course::Road& road() const { return road_; }
+    const course::Road& road() const { return *road_; }
     const course::AiLines& ai_lines() const { return ai_; }
     // The course's AI driver parameter sets (course file slots 37-40, ai §9.1); empty for
     // tracks built from a road alone unless set.
@@ -150,7 +151,7 @@ public:
     Pose grid_pose(int slot) const;
 
     // --- walls ---------------------------------------------------------------
-    const std::vector<std::vector<course::Vec3>>& walls() const { return road_.walls; }
+    const std::vector<std::vector<course::Vec3>>& walls() const { return road_->walls; }
     // The same polylines with per-point flags and closure (edge indices in
     // WallContact refer to these, including the closing edge).
     const std::vector<WallLine>& wall_lines() const { return wall_lines_; }
@@ -193,7 +194,7 @@ public:
 
 private:
     std::string label_;
-    course::Road road_;
+    std::shared_ptr<const course::Road> road_; // (Road::shared from a course file: the physics' too)
     course::AiLines ai_;
     course::DriverSets driver_sets_;
     float length_ = 0;

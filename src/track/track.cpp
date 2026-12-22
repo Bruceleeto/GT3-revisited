@@ -254,20 +254,23 @@ std::unique_ptr<Track> Track::from_course_file(ByteSpan data, std::string label)
     course::AiLines ai;
     ByteSpan lines = file.section(data, course::kSlotAiLines);
     if (!lines.empty()) ai = course::AiLines::parse(lines);
-    auto t = std::make_unique<Track>(course::Road::parse(road), std::move(ai), std::move(label));
+    auto t = std::make_unique<Track>(course::Road::shared(road), std::move(ai), std::move(label));
     t->set_driver_sets(course::DriverSets::parse(data, file));
     return t;
 }
 
 Track::Track(course::Road road, course::AiLines ai, std::string label)
+    : Track(std::make_shared<const course::Road>(std::move(road)), std::move(ai), std::move(label)) {}
+
+Track::Track(std::shared_ptr<const course::Road> road, course::AiLines ai, std::string label)
     : label_(std::move(label)), road_(std::move(road)), ai_(std::move(ai)), impl_(std::make_unique<Impl>()) {
     Impl& m = *impl_;
-    grid_ = road_.grid;
+    grid_ = road_->grid;
 
     // --- flatten triangles ---------------------------------------------------
     float bx0 = kInf, bz0 = kInf, bx1 = -kInf, bz1 = -kInf;
-    for (size_t si = 0; si < road_.segments.size(); ++si) {
-        const course::RoadSegment& seg = road_.segments[si];
+    for (size_t si = 0; si < road_->segments.size(); ++si) {
+        const course::RoadSegment& seg = road_->segments[si];
         m.tri_base.push_back(u32(m.tris.size()));
         for (const course::Vec3& v : seg.vertices) {
             m.verts.push_back(to_sim(v));
@@ -310,7 +313,7 @@ Track::Track(course::Road road, course::AiLines ai, std::string label)
     }
 
     // --- triangle index ------------------------------------------------------
-    const course::RoadGrid& gg = road_.grid_index;
+    const course::RoadGrid& gg = road_->grid_index;
     if (!gg.empty() && gg.cell_begin.size() == (gg.xs.size() - 1) * (gg.zs.size() - 1) + 1) {
         m.gxs = gg.xs, m.gzs = gg.zs;
         m.g_begin = gg.cell_begin;
@@ -330,7 +333,7 @@ Track::Track(course::Road road, course::AiLines ai, std::string label)
         for (size_t ti = 0; ti < m.tris.size() && m.game_grid; ++ti) {
             const FlatTri& t = m.tris[ti];
             if (t.c1 == -1 && t.a1 == 0) continue; // degenerate
-            const course::RoadSegment& seg = road_.segments[size_t(t.segment)];
+            const course::RoadSegment& seg = road_->segments[size_t(t.segment)];
             const course::RoadTriangle& rt = seg.triangles[ti - m.tri_base[size_t(t.segment)]];
             const course::Vec3* v[3] = {&seg.vertices[rt.a], &seg.vertices[rt.b], &seg.vertices[rt.c]};
             float cx = (v[0]->x + v[1]->x + v[2]->x) / 3, cz = (v[0]->z + v[1]->z + v[2]->z) / 3;
@@ -356,9 +359,9 @@ Track::Track(course::Road road, course::AiLines ai, std::string label)
         });
 
     // --- centre line -----------------------------------------------------------
-    cps_ = road_.checkpoints;
+    cps_ = road_->checkpoints;
     std::stable_sort(cps_.begin(), cps_.end(), [](const auto& a, const auto& b) { return a.distance < b.distance; });
-    length_ = road_.length;
+    length_ = road_->length;
     float prev_y = kInf;
     for (const course::Checkpoint& c : cps_) {
         sim::Vec3 p{(c.x0 + c.x1) * 0.5f, 0, (c.z0 + c.z1) * 0.5f};
@@ -442,18 +445,18 @@ Track::Track(course::Road road, course::AiLines ai, std::string label)
     // Polylines from the raw wall points: the first point's tag holds the
     // count, the last one -count; the game treats the last point as linking
     // back to the first (closed loop). Upper tag half = point flags.
-    for (size_t i = 0; i < road_.wall_points.size();) {
-        u32 n = road_.wall_points[i].tag & 0xFFFF;
-        if (n == 0 || i + n > road_.wall_points.size()) n = u32(road_.wall_points.size() - i);
+    for (size_t i = 0; i < road_->wall_points.size();) {
+        u32 n = road_->wall_points[i].tag & 0xFFFF;
+        if (n == 0 || i + n > road_->wall_points.size()) n = u32(road_->wall_points.size() - i);
         WallLine line;
         for (size_t k = i; k < i + n; ++k)
-            line.points.push_back({to_sim(road_.wall_points[k].pos), u16(road_.wall_points[k].tag >> 16)});
-        line.closed = n >= 3 && (road_.wall_points[i + n - 1].tag & 0xFFFF) == ((0x10000 - n) & 0xFFFF);
+            line.points.push_back({to_sim(road_->wall_points[k].pos), u16(road_->wall_points[k].tag >> 16)});
+        line.closed = n >= 3 && (road_->wall_points[i + n - 1].tag & 0xFFFF) == ((0x10000 - n) & 0xFFFF);
         wall_lines_.push_back(std::move(line));
         i += n;
     }
-    if (road_.wall_points.empty()) // a Road built in code with polylines only
-        for (const auto& poly : road_.walls) {
+    if (road_->wall_points.empty()) // a Road built in code with polylines only
+        for (const auto& poly : road_->walls) {
             WallLine line;
             for (const course::Vec3& v : poly) line.points.push_back({to_sim(v), 0});
             wall_lines_.push_back(std::move(line));

@@ -1,5 +1,7 @@
 #include "formats/course/road.h"
 
+#include <mutex>
+
 #include <algorithm>
 #include <cmath>
 
@@ -62,6 +64,19 @@ template <typename IdCount> RoadGrid parse_grid(ByteSpan d, u32 off, u32 nseg, I
 }
 
 } // namespace
+
+std::shared_ptr<const Road> Road::shared(ByteSpan data) {
+    static std::mutex lock;
+    static std::weak_ptr<const Road> last;
+    static u64 last_key = 0;
+    u64 key = 0xCBF29CE484222325ull ^ data.size();
+    for (u8 b : data) key = (key ^ b) * 0x100000001B3ull;
+    std::lock_guard<std::mutex> hold(lock);
+    if (std::shared_ptr<const Road> r = last.lock(); r && key == last_key) return r;
+    auto r = std::make_shared<const Road>(parse(data));
+    last = r, last_key = key;
+    return r;
+}
 
 Road Road::parse(ByteSpan d) {
     if (!has_magic(d, "GTRW") || d.size() < 0x60) throw FormatError("GTRW: bad header");
