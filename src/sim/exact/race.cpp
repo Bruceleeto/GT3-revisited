@@ -115,9 +115,9 @@ std::shared_ptr<const RaceCourse> RaceCourse::load(ByteSpan file, const ProgramD
     const ByteSpan env = cf.section(file, 32);
     c->env.assign(env.begin(), env.end());
     if (!c->env.empty()) effect_params(c->env, d);
-    c->ground = std::make_unique<CourseGround>(*c->road);
-    c->query = std::make_unique<CourseQuery>(*c->road);
-    c->collision = std::make_unique<sim::CourseCollision>(*c->road);
+    c->ground = std::make_unique<CourseGround>(c->road);
+    c->query = std::make_unique<CourseQuery>(c->road);
+    c->collision = std::make_unique<sim::CourseCollision>(c->road);
     c->ai = ai_course_setup(*c->query, c->has_lines ? &c->lines : nullptr, d);
     return c;
 }

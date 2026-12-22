@@ -36,7 +36,8 @@ int clamp_cell(int i, size_t n) {
 
 } // namespace
 
-CourseCollision::CourseCollision(const course::Road& road) {
+CourseCollision::CourseCollision(std::shared_ptr<const course::Road> shared) : road_(std::move(shared)) {
+    const course::Road& road = *road_;
     walls_.reserve(road.wall_points.size());
     for (const course::WallPoint& w : road.wall_points)
         walls_.push_back({F(w.pos.x), F(w.pos.y), F(w.pos.z), s16(w.tag & 0xFFFF), u16(w.tag >> 16)});
@@ -55,28 +56,18 @@ CourseCollision::CourseCollision(const course::Road& road) {
     auto grid = [](const course::RoadGrid& g, Grid& out) {
         for (float x : g.xs) out.xs.push_back(F(x));
         for (float z : g.zs) out.zs.push_back(F(z));
-        out.cell_begin = g.cell_begin;
-        out.refs = g.refs;
+        out.cell_begin = g.cell_begin.data();
+        out.refs = g.refs.data();
     };
     grid(road.wall_grid, wall_grid_);
     grid(road.grid_index, road_grid_);
-    for (const course::RoadSegment& s : road.segments) {
-        neighbours_.push_back(s.neighbours);
-        std::vector<Tri> ts;
-        for (const course::RoadTriangle& t : s.triangles) {
-            const course::Vec3 &a = s.vertices[t.a], &b = s.vertices[t.b], &c = s.vertices[t.c];
-            ts.push_back({F(a.x), F(a.y), F(a.z), F(b.x), F(b.y), F(b.z), F(c.x), F(c.y), F(c.z)});
-        }
-        tris_.push_back(std::move(ts));
-    }
-    before_ = road.before_segments;
 }
 
 // The group filter of both walks: the hint's segment, its neighbours, or everything without a hint.
 bool CourseCollision::passes(int seg, int hint) const {
     if (seg == hint || hint < 0) return true;
-    if (size_t(hint) >= neighbours_.size()) return false;
-    for (u16 n : neighbours_[size_t(hint)])
+    if (size_t(hint) >= road_->segments.size()) return false;
+    for (u16 n : road_->segments[size_t(hint)].neighbours)
         if (n == seg) return true;
     return false;
 }
@@ -103,7 +94,9 @@ void CourseCollision::wall_candidates(F x0, F z0, F x1, F z1, int hint, std::vec
 
 // 0x228B68: b in a's neighbour list. Segment -1 reads the words before the segment table (Road::before_segments).
 bool CourseCollision::linked(int a, int b) const {
-    const std::vector<u16>* list = a >= 0 && size_t(a) < neighbours_.size() ? &neighbours_[size_t(a)] : a == -1 ? &before_ : nullptr;
+    const std::vector<u16>* list = a >= 0 && size_t(a) < road_->segments.size() ? &road_->segments[size_t(a)].neighbours
+                                       : a == -1                                        ? &road_->before_segments
+                                                                                        : nullptr;
     if (!list) return false;
     for (u16 n : *list)
         if (int(n) == b) return true;
@@ -124,7 +117,12 @@ int CourseCollision::road_segment(F x, F z, int hint) const {
     for (u32 r = g.cell_begin[c]; r < g.cell_begin[c + 1]; ++r) {
         int seg = g.refs[r].segment;
         if (!passes(seg, hint)) continue;
-        const Tri& t = tris_[size_t(seg)][g.refs[r].triangle];
+        const course::RoadSegment& s = road_->segments[size_t(seg)];
+        const course::RoadTriangle& rt = s.triangles[g.refs[r].triangle];
+        const course::Vec3 &va = s.vertices[rt.a], &vb = s.vertices[rt.b], &vc = s.vertices[rt.c];
+        const struct {
+            F ax, az, bx, bz, cx, cz;
+        } t{F(va.x), F(va.z), F(vb.x), F(vb.z), F(vc.x), F(vc.z)};
         F bx = t.bx - t.ax, bz = t.bz - t.az, cz = t.cz - t.az, cx = t.cx - t.ax;
         F det = (bx * cz) - (cx * bz);
         F px = x - t.ax, pz = z - t.az;
@@ -138,7 +136,8 @@ int CourseCollision::road_segment(F x, F z, int hint) const {
         F v = ((bx * pz) - (px * bz)) * inv;
         if (!(zero < v)) continue;
         if (!(u + v < one)) continue;
-        F h = (((t.by - t.ay) * u) + ((t.cy - t.ay) * v)) + t.ay;
+        const F ay = F(va.y);
+        F h = (((F(vb.y) - ay) * u) + ((F(vc.y) - ay) * v)) + ay;
         if (!(best < h)) continue;
         best = h;
         seg_out = seg;

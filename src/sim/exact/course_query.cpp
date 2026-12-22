@@ -12,27 +12,23 @@ const F k0 = F::raw(0), k1 = F::raw(0x3F800000), kLowest = F::raw(0xFF7FFFFF), k
 
 } // namespace
 
-CourseQuery::CourseQuery(const course::Road& road)
-    : length_(F(road.length)), wraps_(u8(road.header_flag)), cells_(road.grid_index) {
+namespace {
+struct Vertex {
+    F x, y, z;
+    u16 a, b; // +0x0C / +0x0E
+};
+inline Vertex vertex(const course::RoadSegment& s, size_t k) {
+    const course::Vec3& p = s.vertices[k];
+    const u32 attrs = k < s.vertex_attrs.size() ? s.vertex_attrs[k] : 0;
+    return {F(p.x), F(p.y), F(p.z), u16(attrs), u16(attrs >> 16)};
+}
+} // namespace
+
+CourseQuery::CourseQuery(std::shared_ptr<const course::Road> shared)
+    : length_(F(shared->length)), wraps_(u8(shared->header_flag)), cells_(shared->grid_index), road_(std::move(shared)) {
+    const course::Road& road = *road_;
     for (const course::GridSlot& s : road.grid) grid_.push_back({F(s.pos.x), F(s.pos.y), F(s.pos.z), F(s.yaw)});
     grid_words_ = road.grid_words, grid_pointers_ = road.grid_pointers, base_ = road.base;
-    const course::RoadGrid& g = road.grid_index;
-    if (!g.empty()) {
-        cell_group_begin_ = g.cell_group_begin;
-        groups_ = g.groups;
-        refs_ = g.refs;
-    }
-    for (const course::RoadSegment& s : road.segments) {
-        Segment o;
-        for (size_t k = 0; k < s.vertices.size(); ++k) {
-            const u32 attrs = k < s.vertex_attrs.size() ? s.vertex_attrs[k] : 0;
-            o.v.push_back({F(s.vertices[k].x), F(s.vertices[k].y), F(s.vertices[k].z), u16(attrs), u16(attrs >> 16)});
-        }
-        for (const course::RoadTriangle& t : s.triangles) o.t.push_back({t.a, t.b, t.c, t.material, t.flags});
-        o.neighbours = s.neighbours;
-        o.checkpoints = s.checkpoint_ids;
-        segs_.push_back(std::move(o));
-    }
     for (const course::Checkpoint& c : road.checkpoints)
         cps_.push_back({F(c.x0), F(c.z0), F(c.x1), F(c.z1), F(c.distance), F(c.dir_x), F(c.dir_z), F(c.unknown)});
     for (const course::RoadMarker& m : road.markers) markers_.push_back({u16(m.flags), u16(m.flags >> 16), F(m.distance)});
@@ -51,25 +47,25 @@ void CourseQuery::ground(Ground& g, u16* material) const {
     }
     const s32 hint = g.seg;
     g.seg = -1;
-    const Segment* best_seg = nullptr;
-    const Tri* best = nullptr;
+    const course::RoadSegment* best_seg = nullptr;
+    const course::RoadTriangle* best = nullptr;
     s32 best_id = -1;
     F best_h = kLowest;
-    for (u32 k = cell_group_begin_[size_t(c)]; k < cell_group_begin_[size_t(c) + 1]; ++k) {
-        const course::RoadGridGroup& grp = groups_[k];
+    for (u32 k = road_->grid_index.cell_group_begin[size_t(c)]; k < road_->grid_index.cell_group_begin[size_t(c) + 1]; ++k) {
+        const course::RoadGridGroup& grp = road_->grid_index.groups[k];
         const int seg = grp.segment;
         if (seg != hint && hint >= 0) { // 0x227758 on the hint's neighbour list (a hint past the road's segments: none)
             bool found = false;
-            if (size_t(hint) < segs_.size())
-                for (u16 n : segs_[size_t(hint)].neighbours) found = found || n == seg;
+            if (size_t(hint) < road_->segments.size())
+                for (u16 n : road_->segments[size_t(hint)].neighbours) found = found || n == seg;
             if (!found) continue;
         }
-        const Segment& s = segs_[size_t(seg)];
-        const Tri* in_group = nullptr;
+        const course::RoadSegment& s = road_->segments[size_t(seg)];
+        const course::RoadTriangle* in_group = nullptr;
         F h_group = kLowest;
         for (u32 r = grp.begin; r < grp.end; ++r) {
-            const Tri& t = s.t[refs_[r].triangle];
-            const Vertex &a = s.v[t.a], &b = s.v[t.b], &cv = s.v[t.c];
+            const course::RoadTriangle& t = s.triangles[road_->grid_index.refs[r].triangle];
+            const Vertex a = vertex(s, t.a), b = vertex(s, t.b), cv = vertex(s, t.c);
             // 0x227598: the point inside or on the edges (the three cross products all <= 0 or all >= 0).
             const F az = a.z - z, ax = a.x - x, bz = b.z - z, bx = b.x - x;
             const F e0 = (ax * bz) - (bx * az);
@@ -106,7 +102,7 @@ void CourseQuery::ground(Ground& g, u16* material) const {
     g.seg = best_id;
     g.material = u8(best->material), g.flags = u8(best->flags);
     if (material) *material = best->material;
-    const Vertex &a = best_seg->v[best->a], &b = best_seg->v[best->b], &cv = best_seg->v[best->c];
+    const Vertex a = vertex(*best_seg, best->a), b = vertex(*best_seg, best->b), cv = vertex(*best_seg, best->c);
     {
         // 0x227790: the point's barycentric weights times the corners' scalars, clamped to the corners' range.
         const F p_x = x, p_z = z;
@@ -170,8 +166,8 @@ void CourseQuery::ground(Ground& g, u16* material) const {
 // 0x227BA8: the point between one of segment seg's checkpoints and the next (on the front side of the first, the back
 // side of the next and between their end lines): the distance there, interpolated by the planes.
 bool CourseQuery::in_checkpoints(F x, F z, int seg, F& out) const {
-    const Segment& s = segs_[size_t(seg)];
-    for (u16 id : s.checkpoints) {
+    const course::RoadSegment& s = road_->segments[size_t(seg)];
+    for (u16 id : s.checkpoint_ids) {
         if (id >= cps_.size()) continue; // not a checkpoint of this course (another game's data)
         const Checkpoint& a = cps_[id];
         const F pa = ((a.dx * x) + (a.dz * z)) + a.d;
@@ -199,13 +195,13 @@ bool CourseQuery::in_checkpoints(F x, F z, int seg, F& out) const {
 F CourseQuery::progress(F x, F h, F z, s32 seg) const {
     (void)h;
     F out = k0;
-    if (u32(seg) < segs_.size()) {
+    if (u32(seg) < road_->segments.size()) {
         if (in_checkpoints(x, z, seg, out)) return out;
-        for (u16 n : segs_[size_t(seg)].neighbours)
+        for (u16 n : road_->segments[size_t(seg)].neighbours)
             if (in_checkpoints(x, z, n, out)) return out;
         return out;
     }
-    for (size_t k = 0; k < segs_.size(); ++k)
+    for (size_t k = 0; k < road_->segments.size(); ++k)
         if (in_checkpoints(x, z, int(k), out)) return out;
     return out;
 }

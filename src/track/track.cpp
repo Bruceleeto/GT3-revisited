@@ -33,8 +33,51 @@ struct FlatTri {
     sim::Vec3 normal;
     u32 surface;
     s32 segment;
-    float min_x, min_z, max_x, max_z;
 };
+
+// Triangle `rt` of segment `si`, worked out where it is asked for: a table of them was 1 MB at Midfield.
+FlatTri flat_tri(const course::RoadSegment& seg, const course::RoadTriangle& rt, s32 si) {
+    const course::Vec3 &a = seg.vertices[rt.a], &b = seg.vertices[rt.b], &c = seg.vertices[rt.c];
+    FlatTri t{};
+    t.surface = pack_surface(rt.material, rt.flags);
+    t.segment = si;
+    // Barycentric weights of a (l0), b (l1), c (l2) as affine functions of (x, z).
+    double d = double(b.z - c.z) * (a.x - c.x) + double(c.x - b.x) * (a.z - c.z);
+    if (std::fabs(d) < 1e-9) {
+        // Degenerate in XZ (vertical): never contains a point.
+        t.a1 = t.b1 = t.a2 = t.b2 = 0;
+        t.c1 = t.c2 = -1;
+    } else {
+        // l0 = ((b.z-c.z)(x-c.x) + (c.x-b.x)(z-c.z)) / d
+        // l1 = ((c.z-a.z)(x-c.x) + (a.x-c.x)(z-c.z)) / d
+        double l0x = (b.z - c.z) / d, l0z = (c.x - b.x) / d, l0c = -(l0x * c.x + l0z * c.z);
+        double l1x = (c.z - a.z) / d, l1z = (a.x - c.x) / d, l1c = -(l1x * c.x + l1z * c.z);
+        // Store l1 := weight of a (l0 above) and l2 := weight of b; the third is c.
+        t.a1 = float(l0x), t.b1 = float(l0z), t.c1 = float(l0c);
+        t.a2 = float(l1x), t.b2 = float(l1z), t.c2 = float(l1c);
+        // y = a.y l0 + b.y l1 + c.y (1 - l0 - l1)
+        t.hx = float((a.y - c.y) * l0x + (b.y - c.y) * l1x);
+        t.hz = float((a.y - c.y) * l0z + (b.y - c.y) * l1z);
+        t.hc = float(c.y + (a.y - c.y) * l0c + (b.y - c.y) * l1c);
+    }
+    sim::Vec3 e1{b.x - a.x, b.y - a.y, b.z - a.z}, e2{c.x - a.x, c.y - a.y, c.z - a.z};
+    sim::Vec3 n = e1.cross(e2);
+    if (n.y < 0) n = n * -1.0f;
+    float nl = n.length();
+    t.normal = nl > 0 ? n * (1.0f / nl) : sim::Vec3{0, 1, 0};
+    return t;
+}
+
+// Whether (x, z) is near the triangle: outside its box grown by more than inside()'s tolerance and rounding can reach.
+bool near_tri(const course::RoadSegment& seg, const course::RoadTriangle& rt, float x, float z) {
+    const course::Vec3 &a = seg.vertices[rt.a], &b = seg.vertices[rt.b], &c = seg.vertices[rt.c];
+    constexpr float kMargin = 1.0f;
+    return x >= std::min({a.x, b.x, c.x}) - kMargin && x <= std::max({a.x, b.x, c.x}) + kMargin &&
+           z >= std::min({a.z, b.z, c.z}) - kMargin && z <= std::max({a.z, b.z, c.z}) + kMargin;
+}
+
+// A segment's triangle or vertex in a grid's items.
+constexpr u32 pack_ref(size_t segment, size_t item) { return u32(segment << 16 | item); }
 
 struct WallEdge {
     float x0, z0, x1, z1;
@@ -153,20 +196,16 @@ int surface_physics_index(u32 raw) {
 // --------------------------------------------------------------------------
 
 struct Track::Impl {
-    std::vector<FlatTri> tris;
-    std::vector<u32> tri_base; // first flat index of each segment
+    const course::Road* road = nullptr; // Track::road_
 
     // Triangle index: the game's grid (non-uniform breakpoints allowed) or ours.
     bool game_grid = false;
-    std::vector<float> gxs, gzs;
     bool g_uniform = false;
     float g_x0 = 0, g_z0 = 0, g_inv = 0;
-    std::vector<u32> g_begin, g_items;
-    UniformGrid own;
+    UniformGrid own; // items: pack_ref
 
     // Vertices for the off-road ground estimate.
-    std::vector<sim::Vec3> verts;
-    UniformGrid vgrid;
+    UniformGrid vgrid; // items: pack_ref
 
     // Walls.
     std::vector<WallEdge> edges;
@@ -181,6 +220,7 @@ struct Track::Impl {
     std::vector<float> gwidth; // racing-surface width at each gate (0 = unknown)
 
     int game_cell(float x, float z) const {
+        const std::vector<float>&gxs = road->grid_index.xs, &gzs = road->grid_index.zs;
         int ix, iz;
         if (g_uniform) {
             float fx = (x - g_x0) * g_inv, fz = (z - g_z0) * g_inv;
@@ -197,16 +237,22 @@ struct Track::Impl {
         return iz * ncx + ix;
     }
 
-    // Candidate triangle list for (x, z).
-    std::pair<const u32*, const u32*> candidates(float x, float z) const {
+    // fn(segment, triangle) for each candidate triangle at (x, z), until it returns true; whether it did.
+    template <typename Fn>
+    bool any_candidate(float x, float z, Fn fn) const {
         if (game_grid) {
-            int c = game_cell(x, z);
-            if (c < 0) return {nullptr, nullptr};
-            return {g_items.data() + g_begin[c], g_items.data() + g_begin[c + 1]};
+            const int c = game_cell(x, z);
+            if (c < 0) return false;
+            const course::RoadGrid& g = road->grid_index;
+            for (u32 k = g.cell_begin[size_t(c)]; k < g.cell_begin[size_t(c) + 1]; ++k)
+                if (fn(g.refs[k].segment, g.refs[k].triangle)) return true;
+            return false;
         }
-        int c = own.cell_of(x, z);
-        if (c < 0) return {nullptr, nullptr};
-        return {own.items.data() + own.begin[c], own.items.data() + own.begin[c + 1]};
+        const int c = own.cell_of(x, z);
+        if (c < 0) return false;
+        for (u32 k = own.begin[size_t(c)]; k < own.begin[size_t(c) + 1]; ++k)
+            if (fn(own.items[k] >> 16, own.items[k] & 0xFFFF)) return true;
+        return false;
     }
 
     static bool inside(const FlatTri& t, float x, float z) {
@@ -220,20 +266,24 @@ struct Track::Impl {
         return l1 >= eps && l2 >= eps && 1.0f - l1 - l2 >= eps;
     }
 
-    int probe_index(float x, float z, float y_max, float& y_out) const {
-        auto [b, e] = candidates(x, z);
-        int best = -1;
+    // The highest triangle at (x, z) up to y_max, into `out`; its height there into `y_out`.
+    bool probe(float x, float z, float y_max, float& y_out, FlatTri* out = nullptr) const {
+        bool found = false;
         float best_y = -kInf;
-        for (const u32* p = b; p != e; ++p) {
-            const FlatTri& t = tris[*p];
-            if (!inside(t, x, z)) continue;
-            float y = t.hx * x + t.hz * z + t.hc;
-            if (y > y_max || y <= best_y) continue;
-            best_y = y;
-            best = int(*p);
-        }
+        any_candidate(x, z, [&](u32 si, u32 ti) {
+            const course::RoadSegment& seg = road->segments[si];
+            const course::RoadTriangle& rt = seg.triangles[ti];
+            if (!near_tri(seg, rt, x, z)) return false;
+            const FlatTri t = flat_tri(seg, rt, s32(si));
+            if (!inside(t, x, z)) return false;
+            const float y = t.hx * x + t.hz * z + t.hc;
+            if (y > y_max || y <= best_y) return false;
+            best_y = y, found = true;
+            if (out) *out = t;
+            return false;
+        });
         y_out = best_y;
-        return best;
+        return found;
     }
 };
 
@@ -267,96 +317,69 @@ Track::Track(std::shared_ptr<const course::Road> road, course::AiLines ai, std::
     Impl& m = *impl_;
     grid_ = road_->grid;
 
-    // --- flatten triangles ---------------------------------------------------
+    // --- vertices and triangles ---------------------------------------------------
     float bx0 = kInf, bz0 = kInf, bx1 = -kInf, bz1 = -kInf;
+    std::vector<u32> verts, tris; // every one of them (pack_ref)
+    m.road = road_.get();
     for (size_t si = 0; si < road_->segments.size(); ++si) {
         const course::RoadSegment& seg = road_->segments[si];
-        m.tri_base.push_back(u32(m.tris.size()));
         for (const course::Vec3& v : seg.vertices) {
-            m.verts.push_back(to_sim(v));
+            verts.push_back(pack_ref(si, size_t(&v - seg.vertices.data())));
             bx0 = std::min(bx0, v.x), bz0 = std::min(bz0, v.z);
             bx1 = std::max(bx1, v.x), bz1 = std::max(bz1, v.z);
         }
-        for (const course::RoadTriangle& rt : seg.triangles) {
-            const course::Vec3 &a = seg.vertices[rt.a], &b = seg.vertices[rt.b], &c = seg.vertices[rt.c];
-            FlatTri t{};
-            t.surface = pack_surface(rt.material, rt.flags);
-            t.segment = s32(si);
-            t.min_x = std::min({a.x, b.x, c.x}), t.max_x = std::max({a.x, b.x, c.x});
-            t.min_z = std::min({a.z, b.z, c.z}), t.max_z = std::max({a.z, b.z, c.z});
-            // Barycentric weights of a (l0), b (l1), c (l2) as affine functions of (x, z).
-            double d = double(b.z - c.z) * (a.x - c.x) + double(c.x - b.x) * (a.z - c.z);
-            if (std::fabs(d) < 1e-9) {
-                // Degenerate in XZ (vertical): never contains a point.
-                t.a1 = t.b1 = t.a2 = t.b2 = 0;
-                t.c1 = t.c2 = -1;
-            } else {
-                // l0 = ((b.z-c.z)(x-c.x) + (c.x-b.x)(z-c.z)) / d
-                // l1 = ((c.z-a.z)(x-c.x) + (a.x-c.x)(z-c.z)) / d
-                double l0x = (b.z - c.z) / d, l0z = (c.x - b.x) / d, l0c = -(l0x * c.x + l0z * c.z);
-                double l1x = (c.z - a.z) / d, l1z = (a.x - c.x) / d, l1c = -(l1x * c.x + l1z * c.z);
-                // Store l1 := weight of a (l0 above) and l2 := weight of b; the third is c.
-                t.a1 = float(l0x), t.b1 = float(l0z), t.c1 = float(l0c);
-                t.a2 = float(l1x), t.b2 = float(l1z), t.c2 = float(l1c);
-                // y = a.y l0 + b.y l1 + c.y (1 - l0 - l1)
-                t.hx = float((a.y - c.y) * l0x + (b.y - c.y) * l1x);
-                t.hz = float((a.y - c.y) * l0z + (b.y - c.y) * l1z);
-                t.hc = float(c.y + (a.y - c.y) * l0c + (b.y - c.y) * l1c);
-            }
-            sim::Vec3 e1{b.x - a.x, b.y - a.y, b.z - a.z}, e2{c.x - a.x, c.y - a.y, c.z - a.z};
-            sim::Vec3 n = e1.cross(e2);
-            if (n.y < 0) n = n * -1.0f;
-            float nl = n.length();
-            t.normal = nl > 0 ? n * (1.0f / nl) : sim::Vec3{0, 1, 0};
-            m.tris.push_back(t);
-        }
     }
+
+    for (size_t si = 0; si < road_->segments.size(); ++si)
+        for (size_t ti = 0; ti < road_->segments[si].triangles.size(); ++ti) tris.push_back(pack_ref(si, ti));
 
     // --- triangle index ------------------------------------------------------
     const course::RoadGrid& gg = road_->grid_index;
     if (!gg.empty() && gg.cell_begin.size() == (gg.xs.size() - 1) * (gg.zs.size() - 1) + 1) {
-        m.gxs = gg.xs, m.gzs = gg.zs;
-        m.g_begin = gg.cell_begin;
-        m.g_items.reserve(gg.refs.size());
-        for (const course::RoadGridRef& r : gg.refs) m.g_items.push_back(m.tri_base[r.segment] + r.triangle);
-        float step = m.gxs[1] - m.gxs[0];
+        float step = gg.xs[1] - gg.xs[0];
         bool uniform = step > 0;
-        for (size_t i = 1; uniform && i < m.gxs.size(); ++i)
-            uniform = std::fabs(m.gxs[i] - m.gxs[0] - step * float(i)) < 1e-3f;
-        for (size_t i = 1; uniform && i < m.gzs.size(); ++i)
-            uniform = std::fabs(m.gzs[i] - m.gzs[0] - step * float(i)) < 1e-3f;
+        for (size_t i = 1; uniform && i < gg.xs.size(); ++i)
+            uniform = std::fabs(gg.xs[i] - gg.xs[0] - step * float(i)) < 1e-3f;
+        for (size_t i = 1; uniform && i < gg.zs.size(); ++i)
+            uniform = std::fabs(gg.zs[i] - gg.zs[0] - step * float(i)) < 1e-3f;
         m.g_uniform = uniform;
-        if (uniform) m.g_x0 = m.gxs[0], m.g_z0 = m.gzs[0], m.g_inv = 1.0f / step;
+        if (uniform) m.g_x0 = gg.xs[0], m.g_z0 = gg.zs[0], m.g_inv = 1.0f / step;
         // Validate: every triangle must be listed in the cells under its
         // centroid and under points just inside each corner.
         m.game_grid = true;
-        for (size_t ti = 0; ti < m.tris.size() && m.game_grid; ++ti) {
-            const FlatTri& t = m.tris[ti];
-            if (t.c1 == -1 && t.a1 == 0) continue; // degenerate
-            const course::RoadSegment& seg = road_->segments[size_t(t.segment)];
-            const course::RoadTriangle& rt = seg.triangles[ti - m.tri_base[size_t(t.segment)]];
+        for (size_t at = 0; at < tris.size() && m.game_grid; ++at) {
+            const u32 si = tris[at] >> 16, ti = tris[at] & 0xFFFF;
+            const course::RoadSegment& seg = road_->segments[si];
+            const course::RoadTriangle& rt = seg.triangles[ti];
+            if (const FlatTri t = flat_tri(seg, rt, s32(si)); t.c1 == -1 && t.a1 == 0) continue; // degenerate
             const course::Vec3* v[3] = {&seg.vertices[rt.a], &seg.vertices[rt.b], &seg.vertices[rt.c]};
             float cx = (v[0]->x + v[1]->x + v[2]->x) / 3, cz = (v[0]->z + v[1]->z + v[2]->z) / 3;
             for (int k = -1; k < 3 && m.game_grid; ++k) {
                 float px = k < 0 ? cx : v[k]->x + (cx - v[k]->x) * 0.02f;
                 float pz = k < 0 ? cz : v[k]->z + (cz - v[k]->z) * 0.02f;
-                auto [b, e] = m.candidates(px, pz);
                 // (r_route11: one triangle corner lies outside the grid's
                 // breakpoint range, so the game could not find it there.)
-                if (std::find(b, e, u32(ti)) == e) m.game_grid = false;
+                if (!m.any_candidate(px, pz, [&](u32 s, u32 t) { return s == si && t == ti; })) m.game_grid = false;
             }
         }
     }
-    if (!m.game_grid && !m.tris.empty()) {
-        m.own.build(m.tris.size(), bx0, bz0, bx1, bz1, [&](size_t i, float& lx, float& lz, float& hx, float& hz) {
-            const FlatTri& t = m.tris[i];
-            lx = t.min_x, lz = t.min_z, hx = t.max_x, hz = t.max_z;
+    if (!m.game_grid && !tris.empty()) {
+        m.own.build(tris.size(), bx0, bz0, bx1, bz1, [&](size_t i, float& lx, float& lz, float& hx, float& hz) {
+            const course::RoadSegment& seg = road_->segments[tris[i] >> 16];
+            const course::RoadTriangle& rt = seg.triangles[tris[i] & 0xFFFF];
+            const course::Vec3 &a = seg.vertices[rt.a], &b = seg.vertices[rt.b], &c = seg.vertices[rt.c];
+            lx = std::min({a.x, b.x, c.x}), hx = std::max({a.x, b.x, c.x});
+            lz = std::min({a.z, b.z, c.z}), hz = std::max({a.z, b.z, c.z});
         });
+        for (u32& item : m.own.items) item = tris[item];
     }
-    if (!m.verts.empty())
-        m.vgrid.build(m.verts.size(), bx0, bz0, bx1, bz1, [&](size_t i, float& lx, float& lz, float& hx, float& hz) {
-            lx = hx = m.verts[i].x, lz = hz = m.verts[i].z;
+    if (!verts.empty()) {
+        m.vgrid.build(verts.size(), bx0, bz0, bx1, bz1, [&](size_t i, float& lx, float& lz, float& hx, float& hz) {
+            const course::Vec3& v = road_->segments[verts[i] >> 16].vertices[verts[i] & 0xFFFF];
+            lx = hx = v.x, lz = hz = v.z;
         });
+        for (u32& item : m.vgrid.items) item = verts[item];
+    }
 
     // --- centre line -----------------------------------------------------------
     cps_ = road_->checkpoints;
@@ -367,9 +390,9 @@ Track::Track(std::shared_ptr<const course::Road> road, course::AiLines ai, std::
         sim::Vec3 p{(c.x0 + c.x1) * 0.5f, 0, (c.z0 + c.z1) * 0.5f};
         // Follow the road continuously where it passes over itself.
         float y = 0.0f;
-        int ti = prev_y < kInf ? m.probe_index(p.x, p.z, prev_y + 6.0f, y) : -1;
-        if (ti < 0) ti = m.probe_index(p.x, p.z, kInf, y);
-        p.y = ti >= 0 ? y : (prev_y < kInf ? prev_y : 0.0f);
+        bool on = prev_y < kInf && m.probe(p.x, p.z, prev_y + 6.0f, y);
+        if (!on) on = m.probe(p.x, p.z, kInf, y);
+        p.y = on ? y : (prev_y < kInf ? prev_y : 0.0f);
         prev_y = p.y;
         m.cpts.push_back(p);
         m.cs.push_back(c.distance);
@@ -409,9 +432,10 @@ Track::Track(std::shared_ptr<const course::Road> road, course::AiLines ai, std::
                 float d = float(k) * kStep, y = 0;
                 bool ok = false;
                 if (k <= nsteps) {
-                    int ti = m.probe_index(c.x + lx * d, c.z + lz * d, ymax, y);
-                    if (ti >= 0 && (pass == 1 || std::fabs(y - ref_y) < 4.0f)) {
-                        u32 raw = m.tris[size_t(ti)].surface;
+                    FlatTri hit;
+                    const bool on = m.probe(c.x + lx * d, c.z + lz * d, ymax, y, &hit);
+                    if (on && (pass == 1 || std::fabs(y - ref_y) < 4.0f)) {
+                        u32 raw = hit.surface;
                         Surface st = surface_type(raw);
                         ok = !(surface_flags(raw) & kSurfacePitLane) && st != Surface::Grass &&
                              st != Surface::Gravel && st != Surface::Sand && st != Surface::Unknown;
@@ -432,8 +456,8 @@ Track::Track(std::shared_ptr<const course::Road> road, course::AiLines ai, std::
         if (best_score < kInf) {
             float dc = 0.5f * (best_lo + best_hi), y;
             float nx = c.x + lx * dc, nz = c.z + lz * dc;
-            int ti = m.probe_index(nx, nz, best_y + 4.0f, y);
-            m.cpts[i] = {nx, ti >= 0 ? y : best_y, nz};
+            const bool on = m.probe(nx, nz, best_y + 4.0f, y);
+            m.cpts[i] = {nx, on ? y : best_y, nz};
             m.gwidth.push_back(best_hi - best_lo);
         } else {
             m.gwidth.push_back(0);
@@ -502,9 +526,8 @@ const char* Track::index_source() const { return impl_->game_grid ? "game" : "bu
 sim::SurfaceHit Track::probe(float x, float z, float y_max) const {
     sim::SurfaceHit h;
     float y;
-    int ti = impl_->probe_index(x, z, y_max, y);
-    if (ti < 0) return h;
-    const FlatTri& t = impl_->tris[size_t(ti)];
+    FlatTri t;
+    if (!impl_->probe(x, z, y_max, y, &t)) return h;
     h.hit = true;
     h.height = y;
     h.normal = t.normal;
@@ -530,7 +553,8 @@ sim::SurfaceHit Track::probe_or_ground(float x, float z, float y_max) const {
             for (int ix = ix0; ix <= ix1; ++ix) {
                 size_t c = size_t(iz) * m.vgrid.nx + ix;
                 for (u32 k = m.vgrid.begin[c]; k < m.vgrid.begin[c + 1]; ++k) {
-                    const sim::Vec3& v = m.verts[m.vgrid.items[k]];
+                    const u32 item = m.vgrid.items[k];
+                    const course::Vec3& v = road_->segments[item >> 16].vertices[item & 0xFFFF];
                     float d = (v.x - x) * (v.x - x) + (v.z - z) * (v.z - z);
                     if (v.y > y_max) d += 1e6f;
                     if (d < best) best = d, best_y = v.y;
@@ -712,9 +736,9 @@ std::vector<sim::Vec3> Track::racing_line(int index, float step) const {
     float prev_y = kInf;
     for (const course::Vec3& p : line.sample_arcs(step, loop)) {
         float y = 0.0f;
-        int ti = prev_y < kInf ? impl_->probe_index(p.x, p.z, prev_y + 3.0f, y) : -1;
-        if (ti < 0) ti = impl_->probe_index(p.x, p.z, kInf, y);
-        if (ti < 0) y = prev_y < kInf ? prev_y : 0.0f;
+        bool on = prev_y < kInf && impl_->probe(p.x, p.z, prev_y + 3.0f, y);
+        if (!on) on = impl_->probe(p.x, p.z, kInf, y);
+        if (!on) y = prev_y < kInf ? prev_y : 0.0f;
         prev_y = y;
         out.push_back({p.x, y, p.z});
     }

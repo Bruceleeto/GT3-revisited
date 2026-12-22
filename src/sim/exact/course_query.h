@@ -10,13 +10,15 @@
 #include "sim/exact/course_ground.h"
 
 #include <array>
+#include <memory>
 #include <vector>
 
 namespace gt3r::sim::exact {
 
 class CourseQuery {
 public:
-    explicit CourseQuery(const course::Road& road);
+    explicit CourseQuery(std::shared_ptr<const course::Road> road); // (kept: the segments and the grid are its own)
+    explicit CourseQuery(const course::Road& road) : CourseQuery(std::make_shared<const course::Road>(road)) {}
 
     // 0x18FA80: the highest road triangle under record g's point (x, z) that contains it (edges included), among the
     // segment g.seg names, its neighbours, or every segment when it is < 0: the record's segment, height, interpolated
@@ -50,19 +52,6 @@ public:
     F logger_mark(int k) const;
 
 private:
-    struct Vertex {
-        F x, y, z;
-        u16 a, b; // +0x0C / +0x0E
-    };
-    struct Tri {
-        u16 a, b, c;
-        u16 material, flags; // +0x08 / +0x0C
-    };
-    struct Segment {
-        std::vector<Vertex> v;
-        std::vector<Tri> t;
-        std::vector<u16> neighbours, checkpoints;
-    };
     struct Checkpoint {
         F x0, z0, x1, z1, dist, dx, dz, d;
     };
@@ -78,10 +67,7 @@ private:
     std::array<u32, 32> grid_words_{};
     u32 grid_pointers_ = 0, base_ = 0;
     RoadCells cells_;
-    std::vector<u32> cell_group_begin_;
-    std::vector<course::RoadGridGroup> groups_;
-    std::vector<course::RoadGridRef> refs_;
-    std::vector<Segment> segs_;
+    std::shared_ptr<const course::Road> road_; // its grid's groups and references, its segments
     std::vector<Checkpoint> cps_;
     std::vector<Marker> markers_;
 };

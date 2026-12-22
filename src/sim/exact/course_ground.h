@@ -9,6 +9,7 @@
 #include "sim/exact/car_record.h"
 
 #include <array>
+#include <memory>
 #include <vector>
 
 namespace gt3r::sim::exact {
@@ -27,7 +28,8 @@ private:
 
 class CourseGround {
 public:
-    explicit CourseGround(const course::Road& road);
+    explicit CourseGround(std::shared_ptr<const course::Road> road); // (kept: a hit's terms come from it)
+    explicit CourseGround(const course::Road& road) : CourseGround(std::make_shared<const course::Road>(road)) {}
 
     // 0x18FB58: for each record, the highest road triangle that strictly contains its point (x, z) in the grid cell under
     // it, among the segment record 0 holds from the last query (+0x0C), that segment's neighbours, or every segment when it
@@ -37,13 +39,12 @@ public:
     void query(std::array<Ground, 4>& g, const Behaviour& how = {}) const;
 
 private:
-    // Each triangle's terms that depend on its vertices alone, computed once in the query's own operations (so with the
-    // same bits): the containment test's (hot) and the rest of a hit's.
+    // Each triangle's terms that depend on its vertices alone, computed in the query's own operations (so with the same
+    // bits): the containment test's (hot) once, 32 bytes: a cache line of the SH-4's; the rest of a hit's when it is hit.
     struct TriTest {
         F ax, az;      // the first vertex
         F bx, bz, cx, cz; // the edges from it
         F inv;         // 1 / their cross product
-        F ay, by, cy;  // its height, the edges' heights
         float upper;   // the determinant's exact value (by inv's sign) plus its bound, rounded up; infinite where not certain
     };
     struct TriHit {
@@ -55,7 +56,7 @@ private:
     };
     // A cell's references to one segment in a row (the grid keeps them grouped by segment): its triangles in order.
     struct Run {
-        u32 segment = 0, begin = 0, end = 0; // into tris_
+        u32 segment = 0, begin = 0, end = 0; // into the road grid's refs
     };
     bool passes(u32 seg, int hint) const;
     static unsigned maybe_inside(const TriTest& t, const float (&qx)[4], const float (&qz)[4], unsigned lanes);
@@ -63,10 +64,10 @@ private:
     RoadCells cells_;
     std::vector<u32> cell_runs_; // (cells + 1) offsets into runs_
     std::vector<Run> runs_;
-    std::vector<u32> tris_;      // the cells' references in order, as triangle indices into test_ / hit_
+    std::shared_ptr<const course::Road> road_; // its grid's references are the runs', its segments the triangles
+    std::vector<u32> first_;     // each segment's first triangle in test_
     std::vector<TriTest> test_;
-    std::vector<TriHit> hit_;
-    std::vector<std::vector<u16>> neighbours_; // per segment
+    TriHit hit(u32 segment, u32 triangle, F inv) const;
     bool sides_ = true; // every triangle's terms side_sign operands (ee_float.h)
 };
 

@@ -7,6 +7,7 @@
 #include "formats/course/road.h"
 #include "sim/collision_exact.h"
 
+#include <memory>
 #include <vector>
 
 namespace gt3r::sim {
@@ -14,7 +15,8 @@ namespace gt3r::sim {
 class CourseCollision : public collide::exact::Course {
 public:
     using F = collide::exact::F;
-    explicit CourseCollision(const course::Road& road);
+    explicit CourseCollision(std::shared_ptr<const course::Road> road); // (kept)
+    explicit CourseCollision(const course::Road& road) : CourseCollision(std::make_shared<const course::Road>(road)) {}
 
     const collide::exact::WallPt* walls() const override { return walls_.data(); }
     void wall_candidates(F x0, F z0, F x1, F z1, int hint, std::vector<int>& out) const override;
@@ -28,20 +30,15 @@ public:
 private:
     struct Grid {
         std::vector<F> xs, zs;
-        std::vector<u32> cell_begin;
-        std::vector<course::RoadGridRef> refs;
+        const u32* cell_begin = nullptr; // the road's
+        const course::RoadGridRef* refs = nullptr;
         bool empty() const { return xs.size() < 2 || zs.size() < 2; }
-    };
-    struct Tri {
-        F ax, ay, az, bx, by, bz, cx, cy, cz;
     };
     bool passes(int seg, int hint) const;
 
     std::vector<collide::exact::WallPt> walls_;
     Grid wall_grid_, road_grid_;
-    std::vector<std::vector<u16>> neighbours_;
-    std::vector<u16> before_;              // segment -1's list (Road::before_segments)
-    std::vector<std::vector<Tri>> tris_;   // per segment, per triangle
+    std::shared_ptr<const course::Road> road_; // its segments, grids and segment -1's list (Road::before_segments)
     std::vector<int> every_;               // a course without a wall grid (built in code): every segment start
 };
 
