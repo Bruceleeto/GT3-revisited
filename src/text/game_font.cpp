@@ -4,6 +4,7 @@
 #include "vfs/vfs.h"
 
 #include <algorithm>
+#include <mutex>
 
 namespace gt3r::text {
 
@@ -101,21 +102,24 @@ void GameFonts::unload() {
         for (SDL_Texture*& t : f->atlas_)
             if (t) SDL_DestroyTexture(t);
     fonts_.clear();
-    files_.clear();
+    data_.reset();
     for (int v = 0; v < kFontVariants; ++v) {
         for (KanjiPage& p : kanji_pages_[v])
             if (p.tex) SDL_DestroyTexture(p.tex);
         kanji_pages_[v].clear();
         kanji_slots_[v].clear();
     }
-    kanji_.reset();
-    jis_ = JisTable();
     renderer_ = nullptr;
 }
 
-bool GameFonts::load(const Vfs& vfs, SDL_Renderer* renderer) {
-    unload();
-    renderer_ = renderer;
+std::shared_ptr<const GameFonts::Data> GameFonts::shared_data(const Vfs& vfs) {
+    static std::mutex lock;
+    static std::weak_ptr<const Data> cache;
+    std::lock_guard<std::mutex> hold(lock);
+    if (std::shared_ptr<const Data> d = cache.lock(); d && d->language == int(vfs.language())) return d;
+    auto data = std::make_shared<Data>();
+    data->language = int(vfs.language());
+    std::vector<FontFile>& files_ = data->files;
     for (const char* path : {"font/system.fnt", "font/menu.fnt"}) {
         auto data = vfs.read(path);
         if (!data) {
@@ -128,7 +132,27 @@ bool GameFonts::load(const Vfs& vfs, SDL_Renderer* renderer) {
             LOG_WARN("fonts: %s: %s", path, e.what());
         }
     }
-    for (FontFile& file : files_)
+    try {
+        if (auto d = vfs.read("font/jis2uni.dat")) data->jis = JisTable::parse(*d);
+        // The language's cell font (Korean and Chinese have their own on later discs of this
+        // engine), else the kanji font.
+        auto d = vfs.read(kanji_font_path(vfs.language()));
+        if (!d) d = vfs.read("font/system.kf");
+        if (d) data->kanji = std::make_unique<KanjiFont>(KanjiFont::parse(*d));
+    } catch (const std::exception& e) {
+        LOG_WARN("fonts: kanji support unavailable: %s", e.what());
+    }
+    LOG_INFO("fonts: %zu files, %zu kanji, %zu JIS codes", files_.size(), data->kanji ? data->kanji->glyph_count() : 0,
+             data->jis.size());
+    cache = data;
+    return data;
+}
+
+bool GameFonts::load(const Vfs& vfs, SDL_Renderer* renderer) {
+    unload();
+    renderer_ = renderer;
+    data_ = shared_data(vfs);
+    for (const FontFile& file : data_->files)
         for (const LatinFont& lf : file.fonts) {
             auto f = std::unique_ptr<GameFont>(new GameFont(this, &lf));
             for (int v = 0; v < kFontVariants; ++v) {
@@ -141,18 +165,6 @@ bool GameFonts::load(const Vfs& vfs, SDL_Renderer* renderer) {
             }
             fonts_.push_back(std::move(f));
         }
-    try {
-        if (auto d = vfs.read("font/jis2uni.dat")) jis_ = JisTable::parse(*d);
-        // The language's cell font (Korean and Chinese have their own on later discs of this
-        // engine), else the kanji font.
-        auto d = vfs.read(kanji_font_path(vfs.language()));
-        if (!d) d = vfs.read("font/system.kf");
-        if (d) kanji_ = std::make_unique<KanjiFont>(KanjiFont::parse(*d));
-    } catch (const std::exception& e) {
-        LOG_WARN("fonts: kanji support unavailable: %s", e.what());
-    }
-    LOG_INFO("fonts: %zu fonts, %zu kanji, %zu JIS codes", fonts_.size(), kanji_ ? kanji_->glyph_count() : 0,
-             jis_.size());
     return loaded();
 }
 
@@ -197,6 +209,7 @@ std::vector<std::string> GameFonts::names() const {
 }
 
 SDL_Texture* GameFonts::kanji_texture(u16 jis, FontVariant variant, SDL_FRect& out) {
+    const KanjiFont* kanji_ = kanji();
     if (!kanji_ || !renderer_) return nullptr;
     int v = int(variant) % kFontVariants;
     int cw = int(kanji_->cell_width()), ch = int(kanji_->cell_height());

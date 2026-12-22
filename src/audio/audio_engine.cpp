@@ -242,6 +242,7 @@ bool AudioEngine::load_sequences(Vfs& vfs) {
     if (seq_stale_ && !sequencer_.active()) seq_load_tried_ = seq_stale_ = false;
     if (seq_load_tried_) return seqs_ != nullptr;
     seq_load_tried_ = true;
+    if (!ok()) return false; // (no output: not MBs of banks for nothing)
     seqs_.reset();
     music_index_.clear();
     seq_loop_seconds_.clear();

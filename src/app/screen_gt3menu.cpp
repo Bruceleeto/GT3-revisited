@@ -688,6 +688,10 @@ private:
         movie_path_ = path;
         movie_.stop();
         if (path.empty()) return;
+#ifdef _arch_dreamcast
+        movie_path_.clear(); // (not yet: no MPEG decoding on the SH-4 at this size)
+        return;
+#endif
         // A page's movie that this disc does not have: none, quietly (GT3's names on a Concept disc, a release
         // without a file its page table names).
         if (!app.vfs()->exists(path)) {

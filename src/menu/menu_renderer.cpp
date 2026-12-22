@@ -1,5 +1,9 @@
 #include "menu/menu_renderer.h"
 
+#ifdef _arch_dreamcast
+#include "platform/dc/sdl_dc.h"
+#endif
+
 #include "menu/menu_text.h"
 #include "text/game_font.h"
 
@@ -107,6 +111,12 @@ std::vector<SDL_Texture*> MenuRenderer::upload(const MenuScene* scene) {
     std::vector<SDL_Texture*> out;
     for (const MenuImage& img : scene->images()) {
         SDL_Texture* t = nullptr;
+#ifdef _arch_dreamcast
+        if (img.dc) { // (converted offline: a VQ texture or ARGB4444)
+            t = dc_texture(img.dc_kind, int(img.width), int(img.height), img.dc);
+            if (t) SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
+        }
+#endif
         if (!img.rgba.empty()) {
             t = SDL_CreateTexture(r_, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, int(img.width),
                                   int(img.height));

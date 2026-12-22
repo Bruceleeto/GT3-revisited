@@ -119,8 +119,8 @@ public:
     GameFont* resolve(std::string_view spec, TextStyle& style);
     std::vector<std::string> names() const;
 
-    const JisTable* jis() const { return jis_.empty() ? nullptr : &jis_; }
-    const KanjiFont* kanji() const { return kanji_.get(); }
+    const JisTable* jis() const { return data_ && !data_->jis.empty() ? &data_->jis : nullptr; }
+    const KanjiFont* kanji() const { return data_ ? data_->kanji.get() : nullptr; }
     // Game-encoded bytes -> UTF-8 using the disc's JIS table.
     std::string to_utf8(ByteSpan game_text) const { return game_text_to_utf8(game_text, jis()); }
 
@@ -133,11 +133,17 @@ private:
         SDL_Texture* tex = nullptr;
         int used = 0;
     };
+    // The parsed files, one copy for every screen's GameFonts while any holds it (the kanji pool alone is MBs).
+    struct Data {
+        int language = -1; // (Language)
+        std::vector<FontFile> files;
+        JisTable jis;
+        std::unique_ptr<KanjiFont> kanji;
+    };
+    static std::shared_ptr<const Data> shared_data(const Vfs& vfs);
     SDL_Renderer* renderer_ = nullptr;
-    std::vector<FontFile> files_;
+    std::shared_ptr<const Data> data_;
     std::vector<std::unique_ptr<GameFont>> fonts_;
-    JisTable jis_;
-    std::unique_ptr<KanjiFont> kanji_;
     std::vector<KanjiPage> kanji_pages_[kFontVariants];
     std::map<u16, std::pair<int, int>> kanji_slots_[kFontVariants]; // jis -> (page, slot)
 };

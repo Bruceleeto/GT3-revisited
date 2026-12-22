@@ -9,6 +9,7 @@
 #include "formats/tex1.h"
 
 #include <string>
+#include <memory>
 #include <vector>
 
 namespace gt3r {
@@ -24,6 +25,9 @@ constexpr float kMenuHeight = 448.0f;
 struct MenuImage {
     u32 width = 0, height = 0;
     std::vector<u32> rgba; // empty if the image failed to decode
+    // The Dreamcast's instead, rgba empty: converted offline (formats/dc/dc_images.h), dc_kind its Kind
+    std::shared_ptr<const Bytes> dc; // (shared with its texture: one copy in RAM)
+    u32 dc_kind = 0;
 };
 
 struct SceneOptions {

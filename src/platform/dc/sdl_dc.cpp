@@ -10,7 +10,10 @@
 // - SDL's app callbacks run by SDL_EnterAppMainCallbacks with the arguments of a run from /pc.
 
 #include <SDL3/SDL.h>
+
+#include <malloc.h>
 #include "platform/dc/dc_render.h"
+#include "platform/dc/sdl_dc.h"
 #define SDL_MAIN_NOIMPL // (SDL_main_func, SDL_RunApp: the declarations alone)
 #include <SDL3/SDL_main.h>
 
@@ -80,6 +83,9 @@ struct Tex : SDL_Texture {
     std::vector<uint8_t> locked; // SDL_LockTexture's pixels
     SDL_Rect lock_rect{};
     std::vector<uint16_t> ram; // its pixels (w x h, ARGB4444): it goes into VRAM when drawn, out when room is needed
+    std::shared_ptr<const gt3r::Bytes> dt; // or a pvrtex .dt (dc_texture), as it goes into VRAM
+    uint32_t dt_word = 0; // (its PVR texture word)
+    size_t dt_head = 0, dt_bytes = 0;
     bool dirty = false;        // ram newer than vram
     uint64_t used = 0;         // the frame it was last drawn
 };
@@ -228,10 +234,38 @@ pvr_poly_hdr_t header_for(Tex* t, SDL_BlendMode blend, bool nearest) {
     case SDL_BLENDMODE_ADD_PREMULTIPLIED: cxt.blend.src = PVR_BLEND_ONE, cxt.blend.dst = PVR_BLEND_ONE; break;
     case SDL_BLENDMODE_MOD: cxt.blend.src = PVR_BLEND_DESTCOLOR, cxt.blend.dst = PVR_BLEND_ZERO; break;
     case SDL_BLENDMODE_MUL: cxt.blend.src = PVR_BLEND_DESTCOLOR, cxt.blend.dst = PVR_BLEND_INVSRCALPHA; break;
-    default: cxt.blend.src = PVR_BLEND_SRCALPHA, cxt.blend.dst = PVR_BLEND_INVSRCALPHA; break;
+    default:
+        if (blend > 0xff && blend != SDL_BLENDMODE_INVALID) { // custom (SDL_ComposeCustomBlendMode): its colour factors
+            auto factor = [](uint32_t f) {
+                switch (f) {
+                case SDL_BLENDFACTOR_ZERO: return PVR_BLEND_ZERO;
+                case SDL_BLENDFACTOR_ONE: return PVR_BLEND_ONE;
+                case SDL_BLENDFACTOR_SRC_COLOR: return PVR_BLEND_DESTCOLOR; // (the PVR has no source colour factor)
+                case SDL_BLENDFACTOR_SRC_ALPHA: return PVR_BLEND_SRCALPHA;
+                case SDL_BLENDFACTOR_ONE_MINUS_SRC_ALPHA: return PVR_BLEND_INVSRCALPHA;
+                case SDL_BLENDFACTOR_DST_COLOR: return PVR_BLEND_DESTCOLOR;
+                case SDL_BLENDFACTOR_ONE_MINUS_DST_COLOR: return PVR_BLEND_INVDESTCOLOR;
+                case SDL_BLENDFACTOR_DST_ALPHA: return PVR_BLEND_DESTALPHA;
+                case SDL_BLENDFACTOR_ONE_MINUS_DST_ALPHA: return PVR_BLEND_INVDESTALPHA;
+                default: return PVR_BLEND_ONE;
+                }
+            };
+            cxt.blend.src = factor((uint32_t(blend) >> 4) & 0xf), cxt.blend.dst = factor((uint32_t(blend) >> 8) & 0xf);
+        } else {
+            cxt.blend.src = PVR_BLEND_SRCALPHA, cxt.blend.dst = PVR_BLEND_INVSRCALPHA;
+        }
+        break;
     }
     pvr_poly_hdr_t h;
     pvr_poly_compile(&h, &cxt);
+    if (t && t->dt) {
+        // the .dt's size and format (dc_render.cpp's course textures the same); a codebook under 256 entries starts
+        // the texture early
+        uintptr_t addr = uintptr_t(t->vram);
+        if ((t->dt_word >> 30) & 1) addr = addr - 2048 + (size_t((*t->dt)[10]) + 1) * 8;
+        h.mode2 = (h.mode2 & ~0x3Fu) | (t->dt_word & 0x3Fu);
+        h.mode3 = (t->dt_word & 0xFC000000u) | (0x1ffffffu & uint32_t(addr >> 3));
+    }
     return h;
 }
 
@@ -251,7 +285,7 @@ void pvr_start() {
 bool resident(Tex* t) {
     t->used = R.frames + 1;
     if (!t->vram) {
-        const size_t bytes = size_t(t->tw) * t->th * 2;
+        const size_t bytes = t->dt ? t->dt_bytes : size_t(t->tw) * t->th * 2;
         while (!(t->vram = pvr_mem_malloc(bytes))) {
             Tex* oldest = nullptr;
             for (Tex* o : g_textures)
@@ -265,7 +299,10 @@ bool resident(Tex* t) {
         }
         t->dirty = true;
     }
-    if (t->dirty) {
+    if (t->dirty && t->dt) {
+        pvr_txr_load(t->dt->data() + t->dt_head, t->vram, t->dt_bytes);
+        t->dirty = false;
+    } else if (t->dirty) {
         std::vector<uint16_t> up(size_t(t->tw) * t->th);
         if (!t->ram.empty())
             for (int y = 0; y < t->h; ++y) std::memcpy(&up[size_t(y) * t->tw], &t->ram[size_t(y) * t->w], size_t(t->w) * 2);
@@ -329,9 +366,13 @@ void present() {
         }
     }
     if (std::find(shots.begin(), shots.end(), unsigned(R.frames)) != shots.end()) {
-        std::printf("frame %u: %zu batches, %zu vertices, VRAM free %u KB, clear %.2f %.2f %.2f, logical %dx%d mode %d\n",
-                    unsigned(R.frames), l.b.size(), l.v.size(), unsigned(pvr_mem_available() >> 10), R.clear[0], R.clear[1],
-                    R.clear[2], R.logical_w, R.logical_h, int(R.logical_mode));
+        size_t tex_kb = 0, ntex = 0;
+        for (const Tex* t : g_textures) tex_kb += t->ram.size() * 2 / 1024, ++ntex;
+        const struct mallinfo mi = mallinfo();
+        std::printf("frame %u: %zu batches, %zu vertices, VRAM free %u KB, heap %d KB used (arena %d KB), %zu textures %zu KB, "
+                    "logical %dx%d mode %d\n",
+                    unsigned(R.frames), l.b.size(), l.v.size(), unsigned(pvr_mem_available() >> 10), mi.uordblks >> 10,
+                    mi.arena >> 10, ntex, tex_kb, R.logical_w, R.logical_h, int(R.logical_mode));
         for (size_t k = 0; k < l.b.size() && k < 12; ++k) {
             const Batch& b = l.b[k];
             const V& p = l.v[b.first];
@@ -465,9 +506,9 @@ extern "C" {
 int SDL_EnterAppMainCallbacks(int argc, char* argv[], SDL_AppInit_func init, SDL_AppIterate_func iterate,
                               SDL_AppEvent_func event, SDL_AppQuit_func quit) {
     // A run from /pc: the folder make assets wrote, the 2D renderer alone, no movies yet.
-    static char a0[] = "gt3r", a1[] = "/pc", a2[] = "--no-gpu";
-    static char* args[] = {a0, a1, a2, nullptr};
-    if (argc < 2) argc = 3, argv = args;
+    static char a0[] = "gt3r", a1[] = "/pc", a2[] = "--no-gpu", a3[] = "--visible";
+    static char* args[] = {a0, a1, a2, a3, nullptr};
+    if (argc < 2) argc = 4, argv = args;
     setenv("GT3R_SKIP_MOVIES", "1", 0);
     if (std::FILE* f = std::fopen("/pc/shots/menu_frames.txt", "r")) g_user = "/pc/shots/user/", std::fclose(f);
     read_pad_script();
@@ -810,10 +851,41 @@ bool SDL_GetTextureSize(SDL_Texture* t, float* w, float* h) {
     if (h) *h = float(t->h);
     return true;
 }
+extern "C++" SDL_Texture* dc_texture(unsigned kind, int w, int h, std::shared_ptr<const gt3r::Bytes> data) {
+    if (kind == 0) {
+        if (!data || data->size() < size_t(w) * h * 2) return nullptr;
+        SDL_Texture* t = SDL_CreateTexture(nullptr, SDL_PIXELFORMAT_ARGB4444, SDL_TEXTUREACCESS_STATIC, w, h);
+        if (t) SDL_UpdateTexture(t, nullptr, data->data(), w * 2);
+        return t;
+    }
+    // pvrtex's .dt (its file_dctex.h): +4 the chunk's size, +9 the header's in 32-byte units - 1, +12/+14 the
+    // texture's width and height, +16 the PVR's texture word
+    const gt3r::Bytes& d = *data;
+    if (d.size() < 32 || std::memcmp(d.data(), "DcTx", 4) != 0) return nullptr;
+    uint32_t chunk;
+    std::memcpy(&chunk, d.data() + 4, 4);
+    Tex* t = new Tex();
+    t->format = SDL_PIXELFORMAT_ARGB4444, t->w = w, t->h = h, t->refcount = 1;
+    t->tw = d[12] | d[13] << 8, t->th = d[14] | d[15] << 8;
+    std::memcpy(&t->dt_word, d.data() + 16, 4);
+    t->dt_head = (size_t(d[9]) + 1) * 32;
+    t->dt_bytes = std::min<size_t>(chunk, d.size()) - t->dt_head;
+    t->dt = std::move(data);
+    g_textures.push_back(t);
+    return t;
+}
+
 bool SDL_UpdateTexture(SDL_Texture* t, const SDL_Rect* rect, const void* pixels, int pitch) {
     Tex* x = tex_of(t);
     if (!x || x->ram.empty() || !pixels) return false;
     const SDL_Rect r = rect ? *rect : SDL_Rect{0, 0, x->w, x->h};
+    if (x->format == SDL_PIXELFORMAT_ARGB4444) { // (converted offline: as stored)
+        for (int y = 0; y < r.h; ++y)
+            std::memcpy(&x->ram[size_t(r.y + y) * x->w + r.x], static_cast<const uint8_t*>(pixels) + size_t(y) * pitch,
+                        size_t(r.w) * 2);
+        x->dirty = true;
+        return true;
+    }
     const bool bgra = x->format == SDL_PIXELFORMAT_BGRA32 || x->format == SDL_PIXELFORMAT_ARGB8888;
     for (int y = 0; y < r.h; ++y) {
         const uint8_t* s = static_cast<const uint8_t*>(pixels) + size_t(y) * pitch;
@@ -1038,6 +1110,29 @@ const char* SDL_GetGamepadStringForAxis(SDL_GamepadAxis a) {
     return a >= 0 && a < SDL_GAMEPAD_AXIS_COUNT ? kAxisNames[a] : nullptr;
 }
 
+bool SDL_GetRectIntersection(const SDL_Rect* a, const SDL_Rect* b, SDL_Rect* out) {
+    if (!a || !b || a->w <= 0 || a->h <= 0 || b->w <= 0 || b->h <= 0) {
+        if (out) *out = {};
+        return false;
+    }
+    const int x0 = std::max(a->x, b->x), y0 = std::max(a->y, b->y);
+    const int x1 = std::min(a->x + a->w, b->x + b->w), y1 = std::min(a->y + a->h, b->y + b->h);
+    if (out) *out = {x0, y0, std::max(0, x1 - x0), std::max(0, y1 - y0)};
+    return x1 > x0 && y1 > y0;
+}
+
+// No properties are kept: every query gets its default.
+bool SDL_GetBooleanProperty(SDL_PropertiesID, const char*, bool d) { return d; }
+const char* SDL_GetStringProperty(SDL_PropertiesID, const char*, const char* d) { return d; }
+void* SDL_GetPointerProperty(SDL_PropertiesID, const char*, void* d) { return d; }
+
+// SDL's own encoding of a custom blend mode (SDL_blendmode.h; header_for reads its colour factors back)
+SDL_BlendMode SDL_ComposeCustomBlendMode(SDL_BlendFactor sc, SDL_BlendFactor dc, SDL_BlendOperation co, SDL_BlendFactor sa,
+                                         SDL_BlendFactor da, SDL_BlendOperation ao) {
+    return SDL_BlendMode(uint32_t(co) | uint32_t(sc) << 4 | uint32_t(dc) << 8 | uint32_t(ao) << 16 | uint32_t(sa) << 20 |
+                         uint32_t(da) << 24);
+}
+
 // Keys by name (GT3R_POINTER_SCRIPT's keydown:<name>): the few a menu uses.
 namespace {
 const struct {
@@ -1105,3 +1200,4 @@ SDL_MouseButtonFlags SDL_GetMouseState(float* x, float* y) {
 }
 
 } // extern "C"
+

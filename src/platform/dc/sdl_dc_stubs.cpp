@@ -28,7 +28,6 @@ bool SDL_ClearAudioStream(SDL_AudioStream *stream) { return {}; }
 void SDL_CloseAudioDevice(SDL_AudioDeviceID devid) {}
 void SDL_CloseHaptic(SDL_Haptic *haptic) {}
 void SDL_CloseSensor(SDL_Sensor *sensor) {}
-SDL_BlendMode SDL_ComposeCustomBlendMode(SDL_BlendFactor srcColorFactor, SDL_BlendFactor dstColorFactor, SDL_BlendOperation colorOperation, SDL_BlendFactor srcAlphaFactor, SDL_BlendFactor dstAlphaFactor, SDL_BlendOperation alphaOperation) { return {}; }
 bool SDL_ConvertEventToRenderCoordinates(SDL_Renderer *renderer, SDL_Event *event) { return {}; }
 SDL_Surface * SDL_ConvertSurface(SDL_Surface *surface, SDL_PixelFormat format) { return {}; }
 void SDL_CopyGPUTextureToTexture(SDL_GPUCopyPass *copy_pass, const SDL_GPUTextureLocation *source, const SDL_GPUTextureLocation *destination, Uint32 w, Uint32 h, Uint32 d, bool cycle) {}
@@ -80,7 +79,6 @@ int SDL_GetAudioStreamAvailable(SDL_AudioStream *stream) { return {}; }
 int SDL_GetAudioStreamData(SDL_AudioStream *stream, void *buf, int len) { return {}; }
 SDL_AudioDeviceID SDL_GetAudioStreamDevice(SDL_AudioStream *stream) { return {}; }
 int SDL_GetAudioStreamQueued(SDL_AudioStream *stream) { return {}; }
-bool SDL_GetBooleanProperty(SDL_PropertiesID props, const char *name, bool default_value) { return {}; }
 char * SDL_GetClipboardText(void) { return {}; }
 const char * SDL_GetCurrentAudioDriver(void) { return ""; }
 const SDL_DisplayMode * SDL_GetCurrentDisplayMode(SDL_DisplayID displayID) { return {}; }
@@ -121,15 +119,12 @@ SDL_DisplayOrientation SDL_GetNaturalDisplayOrientation(SDL_DisplayID displayID)
 int SDL_GetNumJoystickAxes(SDL_Joystick *joystick) { return {}; }
 int SDL_GetNumJoystickButtons(SDL_Joystick *joystick) { return {}; }
 int SDL_GetNumJoystickHats(SDL_Joystick *joystick) { return {}; }
-void * SDL_GetPointerProperty(SDL_PropertiesID props, const char *name, void *default_value) { return {}; }
 SDL_DisplayID SDL_GetPrimaryDisplay(void) { return {}; }
-bool SDL_GetRectIntersection(const SDL_Rect *A, const SDL_Rect *B, SDL_Rect *result) { return {}; }
 SDL_PropertiesID SDL_GetRendererProperties(SDL_Renderer *renderer) { return {}; }
 const char * SDL_GetScancodeName(SDL_Scancode scancode) { return ""; }
 bool SDL_GetSensorData(SDL_Sensor *sensor, float *data, int num_values) { return {}; }
 SDL_SensorType SDL_GetSensorTypeForID(SDL_SensorID instance_id) { return {}; }
 SDL_SensorID * SDL_GetSensors(int *count) { return {}; }
-const char * SDL_GetStringProperty(SDL_PropertiesID props, const char *name, const char *default_value) { return ""; }
 bool SDL_GetWindowPosition(SDL_Window *window, int *x, int *y) { return {}; }
 bool SDL_HasKeyboard(void) { return {}; }
 bool SDL_HideCursor(void) { return {}; }

@@ -161,7 +161,7 @@ endif
 # make dc: sources KOS's environment and builds PLATFORM=dc; the ELF is copied beside pc/ (read as
 # /pc through dcload).
 dc: build/dc/sdlinc/SDL3
-	@. /opt/toolchains/dc/kos/environ.sh && $(MAKE) --no-print-directory PLATFORM=dc
+	@. /opt/toolchains/dc/kos/environ.sh && $(MAKE) --no-print-directory -j$$(nproc) PLATFORM=dc
 	@/opt/toolchains/dc/sh-elf/bin/sh-elf-strip -o gt3r.elf build/dc/gt3r.elf # (the debug info stays in build/dc)
 	@echo "  gt3r.elf"
 
@@ -263,6 +263,7 @@ assets: $(TOOL)
 	printf '  %-6s %s\n' ISO CORE.GT3; ./$(TOOL) iso-file "$$disc" CORE.GT3 pc/root/CORE.GT3 >/dev/null 2>&1 || { echo "failed: CORE.GT3"; exit 1; }; \
 	for c in $${DC_COURSES:-$$(ls pc/vol/courses/US)}; do printf '  %-6s %s\n' DCM "$$c"; ./$(TOOL) dc-course "$$disc" $$c pc/dc/crs/$$c.dcm 2>&1 | tail -1; done; \
 	printf '  %-6s %s\n' DC program.bin; ./$(TOOL) dc-program "$$disc" pc/dc/program.bin >/dev/null 2>&1 || { echo "failed: program.bin"; exit 1; }; \
+	printf '  %-6s %s\n' DCI menus; ./$(TOOL) dc-images "$$disc" pc/dc/img | tail -1; \
 	printf '  %-6s %s\n' DCM cars; ./$(TOOL) dc-cars "$$disc" pc/dc/car 2>&1 | tail -1
 	@echo "left on the disc: stream/ (movies), bgm/ (music)"
 

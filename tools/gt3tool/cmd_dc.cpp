@@ -16,6 +16,8 @@
 #include "formats/model/wheel_spec.h"
 #include "game/data/car_database.h"
 #include "formats/png_writer.h"
+#include "formats/dc/dc_images.h"
+#include "menu/menu_scene.h"
 #include "platform/dc/dcm.h"
 #include "disc/core_image.h"
 #include "sim/exact/program_data.h"
@@ -347,8 +349,100 @@ int cmd_dc_program(Disc& disc, const Args& a) {
     return save(a[0], out) ? 0 : 1;
 }
 
+// Menu images: small ones as ARGB4444, the rest VQ through pvrtex (padded to a power of two, not resampled: the
+// Dreamcast draws the top left part), each .dt shared by every image of the same texels.
+int cmd_dc_images(Disc& disc, const Args& a) {
+    Vfs vfs(&disc.volume());
+    Out tex;
+    tex.tex_dir = a[0] + "/tex";
+    std::filesystem::create_directories(tex.tex_dir);
+    struct Planned {
+        dc_images::Image image; // (data: ARGB4444, or empty with `dt` set)
+        std::string dt;
+    };
+    std::vector<std::pair<std::string, std::vector<Planned>>> files;
+    size_t images = 0, failed = 0;
+    for (const Volume::Entry& e : disc.volume().entries()) {
+        if (e.path.size() < 4 || e.path.compare(e.path.size() - 4, 4, ".pmb") != 0) continue;
+        const std::optional<Bytes> data = vfs.read(e.path);
+        if (!data) continue;
+        std::vector<Planned> plan;
+        try {
+            const menu::MenuScene scene = menu::MenuScene::load(*data, e.path);
+            for (const menu::MenuImage& im : scene.images()) {
+                Planned p;
+                p.image.width = im.width, p.image.height = im.height;
+                ++images;
+                if (im.rgba.empty()) {
+                    ++failed, plan.push_back(std::move(p));
+                    continue;
+                }
+                auto pow2_up = [](u32 n) { // 8..1024 (the PVR's largest)
+                    u32 p = 8;
+                    while (p < n && p < 1024) p *= 2;
+                    return p;
+                };
+                const u32 tw = pow2_up(im.width), th = pow2_up(im.height);
+                if (tw < im.width || th < im.height || size_t(tw) * th <= 64 * 64) { // (small: the codebook outweighs it)
+                    const std::vector<u16> px = dc_images::to_argb4444(im.rgba);
+                    p.image.kind = dc_images::kArgb4444;
+                    auto d = std::make_shared<Bytes>(px.size() * 2);
+                    std::memcpy(d->data(), px.data(), d->size());
+                    p.image.data = std::move(d);
+                } else {
+                    std::vector<u32> px(size_t(tw) * th, 0);
+                    for (u32 y = 0; y < im.height; ++y)
+                        std::memcpy(&px[size_t(y) * tw], &im.rgba[size_t(y) * im.width], im.width * 4);
+                    u64 hash = 1469598103934665603ull; // FNV-1a over the texels
+                    for (u32 c : px)
+                        for (int k = 0; k < 4; ++k) hash = (hash ^ (c >> (8 * k) & 0xFF)) * 1099511628211ull;
+                    char name[64];
+                    std::snprintf(name, sizeof name, "%016llx_%ux%u", (unsigned long long)hash, unsigned(tw), unsigned(th));
+                    p.image.kind = dc_images::kDt;
+                    p.dt = tex.tex_dir + "/" + name + ".dt";
+                    const std::string png = tex.tex_dir + "/" + name + ".png";
+                    if (!std::filesystem::exists(p.dt) && !std::filesystem::exists(png) && save(png, encode_png(tw, th, px)))
+                        tex.todo.emplace_back(png, false);
+                }
+                plan.push_back(std::move(p));
+            }
+        } catch (const std::exception& ex) {
+            std::fprintf(stderr, "%s: %s\n", e.path.c_str(), ex.what());
+            continue;
+        }
+        files.emplace_back(e.path, std::move(plan));
+    }
+    if (!run_pvrtex(tex)) std::fprintf(stderr, "pvrtex failed\n");
+    size_t kb = 0;
+    for (auto& [path, plan] : files) {
+        std::vector<dc_images::Image> out;
+        std::map<std::string, std::shared_ptr<const Bytes>> dts; // (one per .dt: write stores it once)
+        for (Planned& p : plan) {
+            if (!p.dt.empty()) {
+                std::shared_ptr<const Bytes>& d = dts[p.dt];
+                if (!d) {
+                    std::ifstream f(p.dt, std::ios::binary);
+                    d = std::make_shared<const Bytes>(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+                }
+                if (d->empty()) std::fprintf(stderr, "%s: no %s\n", path.c_str(), p.dt.c_str());
+                else p.image.data = d;
+            }
+            out.push_back(std::move(p.image));
+        }
+        const std::filesystem::path file = dc_images::path_for(a[0] + "/", path);
+        std::filesystem::create_directories(file.parent_path());
+        const Bytes bytes = dc_images::write(out);
+        if (!save(file.string(), bytes)) return 1;
+        kb += bytes.size() >> 10;
+    }
+    std::printf("%zu files, %zu images (%zu failed), %zu KB\n", files.size(), images, failed, kb);
+    return 0;
+}
+
 } // namespace
 
+GT3TOOL_COMMAND(dc_images, "dc-images", "<outdir>", "menu images decoded for the Dreamcast (formats/dc/dc_images.h)", 1,
+                cmd_dc_images);
 GT3TOOL_COMMAND(dc_program, "dc-program", "<out.bin>", "CORE.GT3's tables as found, for the Dreamcast (ProgramData::save)", 1,
                 cmd_dc_program);
 GT3TOOL_COMMAND(dc_cars, "dc-cars", "<outdir> [model...]", "cars converted for the Dreamcast (platform/dc/dcm.h)", 1, cmd_dc_cars);
