@@ -164,7 +164,7 @@ extern "C" dc_course* dc_course_load(const char* path) {
     FILE* f = std::fopen(path, "rb");
     dc_course* c = f ? static_cast<dc_course*>(std::calloc(1, sizeof(dc_course))) : nullptr;
     uint8_t* dt = nullptr;
-    size_t dt_cap = 0;
+    size_t dt_cap = 0, left_out = 0, left_bytes = 0;
     dcm_header h;
     if (!c || !read_all(f, &h, sizeof h) || h.magic != DCM_MAGIC || h.ntex > 65535 || h.nprobes > 1024 || h.nmats > 65535)
         goto fail;
@@ -192,7 +192,11 @@ extern "C" dc_course* dc_course_load(const char* path) {
         x.tint = t.tint, x.clamp = t.clamp & 3;
         x.kb = uint16_t(bytes >> 10);
         // (some VRAM kept back for the frame's vertices)
-        if (head >= t.size || pvr_mem_available() <= bytes + 512 * 1024 || !(x.vram = pvr_mem_malloc(bytes))) continue;
+        if (head >= t.size) continue;
+        if (pvr_mem_available() <= bytes + 512 * 1024 || !(x.vram = pvr_mem_malloc(bytes))) {
+            ++left_out, left_bytes += bytes;
+            continue;
+        }
         pvr_txr_load(dt + head, x.vram, bytes);
         // the size and format from the .dt (its fDtSetTAParameters); a codebook under 256 entries starts the texture early
         uintptr_t addr = uintptr_t(x.vram);
@@ -200,6 +204,9 @@ extern "C" dc_course* dc_course_load(const char* path) {
         x.mode2 = word & 0x3Fu;
         x.mode3 = (word & 0xFC000000u) | (0x1ffffffu & uint32_t(addr >> 3));
     }
+    if (left_out)
+        std::printf("WARNING: out of VRAM: %s: %u of %d textures (%u KB) not loaded, drawn flat (%u KB free, 512 kept for the 2D)\n", path,
+                    unsigned(left_out), c->ntex, unsigned(left_bytes >> 10), unsigned(pvr_mem_available() >> 10));
     std::free(dt);
     dt = nullptr;
     c->probe = static_cast<dcm_probe*>(std::malloc(sizeof(dcm_probe) * h.nprobes + 1));
