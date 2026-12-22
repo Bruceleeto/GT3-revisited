@@ -76,7 +76,7 @@ struct Out {
 // A model texture as the Dreamcast's: resampled to a power of two (nearest texel), its alpha as its strips use it
 // (`format`: opaque, cut out below alpha `cut`, blended; added: black where cut out), to pvrtex unless a .dt of the same texels is
 // there, its colours x `gain`. Its index: one there already when it is the same.
-enum { kOpaque, kCutOut, kBlended, kAdded };
+enum { kOpaque, kCutOut, kNet, kBlended, kAdded }; // (kNet: cut out at its full size, its smaller levels see-through)
 int add_texture(Out& out, const scene::Texture& t, int format, u32 cut = 128, const std::array<float, 3>& gain = {1, 1, 1}) {
     dcm_texture d{};
     d.w = u16(pow2_in(t.width)), d.h = u16(pow2_in(t.height));
@@ -94,15 +94,24 @@ int add_texture(Out& out, const scene::Texture& t, int format, u32 cut = 128, co
             soft[size_t(y) * d.w + x] = c;
             if (format == kOpaque) c |= 0xFF000000u;
             else if (format == kAdded) c = a >= cut ? c | 0xFF000000u : 0xFF000000u;
-            else if (format == kCutOut) c = (c & 0xFFFFFFu) | (a >= cut ? 0xFF000000u : 0);
+            else if (format == kCutOut || format == kNet) c = (c & 0xFFFFFFu) | (a >= cut ? 0xFF000000u : 0);
             px[size_t(y) * d.w + x] = c;
             sum[0] += c & 0xFF, sum[1] += c >> 8 & 0xFF, sum[2] += c >> 16 & 0xFF, sum[3] += c >> 24;
         }
+    if (format == kNet && sum[3] > 0) { // the holes in the wires' colour, or they pale it in the smaller levels
+        double wire[3] = {};
+        for (u32 c : px)
+            for (int k = 0; k < 3; ++k) wire[k] += c >> 24 ? c >> 8 * k & 0xFF : 0;
+        u32 mean = 0;
+        for (int k = 0; k < 3; ++k) mean |= u32(wire[k] * 255 / sum[3]) << 8 * k;
+        for (u32& c : px)
+            if (!(c >> 24)) c = mean;
+    }
     const double n = double(d.w) * d.h;
     d.tint = u32(sum[3] / n) << 24 | u32(sum[0] / n) << 16 | u32(sum[1] / n) << 8 | u32(sum[2] / n);
     const bool mips = d.w == d.h; // (the PVR's mipmaps are square)
     // AUTO goes by the full size: alphas of 0 and 1 alone get one bit, and a blended net is gone from its mipmaps.
-    const std::string options = std::string(mips && format == kBlended ? "ARGB4444" : "AUTO") + (mips ? " -c -m" : " -c");
+    const std::string options = std::string(mips && (format == kBlended || format == kNet) ? "ARGB4444" : "AUTO") + (mips ? " -c -m" : " -c");
     // A cut-out's smaller levels, cut after the averaging and with the unseen texels' colours in it, as the PC's: a fine
     // net goes solid far off and a tree takes its background's green.
     std::vector<std::vector<u32>> levels;
@@ -184,17 +193,23 @@ int mode_of(const scene::Primitive& p, bool car) {
     return DCM_PRELIT;
 }
 
-u8 strip_flags(const scene::Primitive& p, int mode, bool screen = false) { // `screen`: is_screen of its texture
+enum { NO_SCREEN, SCREEN, SCREEN_MIPS }; // is_screen of a texture; and it has mipmaps (it is square)
+bool is_net(const scene::Primitive& p) { // cut out, not blended at all in GT3
+    return (p.flags & scene::kAlphaTest) && !(p.flags & (scene::kAlphaFailBlend | scene::kAlphaBlend | scene::kAdditive));
+}
+u8 strip_flags(const scene::Primitive& p, int mode, u8 screen = NO_SCREEN) { // `screen`: its texture's
     using namespace scene;
     if (mode == DCM_REFLECT || mode == DCM_SHEEN || (p.flags & kDestAlphaAdd)) return DCM_STRIP_BLEND | DCM_STRIP_SUM;
     if (p.flags & kAdditive) return DCM_STRIP_BLEND | DCM_STRIP_ADDITIVE;
     if (screen && (p.flags & kAlphaTest) && (p.flags & kAlphaFailBlend)) return DCM_STRIP_BLEND;
+    if (screen == SCREEN_MIPS && is_net(p)) return DCM_STRIP_BLEND;
     if ((p.flags & kAlphaBlend) && !(p.flags & kAlphaFailBlend)) return DCM_STRIP_BLEND; // (shadows, marks on the road)
     if (p.flags & kAlphaTest) return DCM_STRIP_ALPHA_TEST; // (foliage's alpha-fail blend: the cut-out alone)
     return 0;
 }
 
-// Mostly see-through at a quarter of its size (a fence, a windbreak, a fine net): blended as GT3 does, a cut-out loses its wires.
+// Mostly see-through at a quarter of its size (a fence, a windbreak, a fine net): blended, a cut-out loses its wires
+// or goes solid in its smaller mipmaps.
 bool is_screen(const scene::Texture& t) {
     size_t half = 0, n = 0;
     for (u32 y = 0; y + 4 <= t.height && !t.rgba.empty(); y += 4)
@@ -208,7 +223,7 @@ bool is_screen(const scene::Texture& t) {
 
 int format_of(const scene::Primitive& p, u8 flags) {
     return flags & DCM_STRIP_SUM ? (p.flags & scene::kAlphaTest ? kAdded : kOpaque)
-         : flags & DCM_STRIP_BLEND ? kBlended : flags & DCM_STRIP_ALPHA_TEST ? kCutOut : kOpaque;
+         : flags & DCM_STRIP_BLEND ? (is_net(p) ? kNet : kBlended) : flags & DCM_STRIP_ALPHA_TEST ? kCutOut : kOpaque;
 }
 
 // A lit packet of a course (not a car: the drawing lights those): its lights never move, so its colour is made here.
@@ -338,8 +353,9 @@ void add_set(Out& out, int set, const scene::Model& m, const render::ItemLights*
             for (; top > 1 && count[top] <= left; --top) left -= count[top];
             gain[t][k] = std::max(1.0f, std::min(gain[t][k], 255.0f / float(top)));
         }
-    std::vector<bool> screen(m.textures.size());
-    for (size_t t = 0; t < m.textures.size(); ++t) screen[t] = lights && is_screen(m.textures[t]); // (a course's)
+    std::vector<u8> screen(m.textures.size()); // (a course's)
+    for (size_t t = 0; t < m.textures.size(); ++t)
+        if (const scene::Texture& x = m.textures[t]; lights && is_screen(x)) screen[t] = pow2_in(x.width) == pow2_in(x.height) ? SCREEN_MIPS : SCREEN;
     // Each texture once, its alpha as its strips need it (blended, cut out or none).
     std::vector<int> need(m.textures.size(), -1);
     std::vector<u32> cut(m.textures.size(), 96); // (GT3's threshold, where its soft edges are not blended)
@@ -350,7 +366,7 @@ void add_set(Out& out, int set, const scene::Model& m, const render::ItemLights*
             const int fmt = format_of(p, strip_flags(p, mode, screen[size_t(p.texture)]));
             int& n = need[size_t(p.texture)];
             n = n < 0 ? fmt : n == fmt ? n : only_shine ? kAdded : std::max(n, fmt);
-            if (fmt == kCutOut && p.alpha_ref >= 0 && !(p.flags & scene::kAlphaFailBlend))
+            if ((fmt == kCutOut || fmt == kNet) && p.alpha_ref >= 0 && !(p.flags & scene::kAlphaFailBlend))
                 cut[size_t(p.texture)] = std::min(cut[size_t(p.texture)], u32(p.alpha_ref * 255) + 1);
         }
     std::vector<int> index(m.textures.size(), -1);
@@ -395,7 +411,7 @@ void add_set(Out& out, int set, const scene::Model& m, const render::ItemLights*
         for (const scene::Primitive& p : mesh.primitives) {
             if (!drawn(p)) continue;
             int mode = mode_of(p, !lights);
-            u8 flags = strip_flags(p, mode, p.texture >= 0 && size_t(p.texture) < screen.size() && screen[size_t(p.texture)]);
+            u8 flags = strip_flags(p, mode, p.texture >= 0 && size_t(p.texture) < screen.size() ? screen[size_t(p.texture)] : NO_SCREEN);
             if (set == DCM_SHADOW || set == DCM_CONTACT) mode = DCM_SHADE, flags = DCM_STRIP_BLEND;
             weight.clear();
             if (flags & DCM_STRIP_SUM) weight = pass_weights(m, mesh, p, mode, under);
