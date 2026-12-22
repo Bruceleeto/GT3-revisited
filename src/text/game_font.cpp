@@ -44,37 +44,71 @@ SDL_Texture* make_texture(SDL_Renderer* r, int w, int h, const u32* rgba) {
 
 // --- GameFont ----------------------------------------------------------------
 
-TextLayout GameFont::layout(float x, float y, std::string_view utf8, const TextStyle& style) const {
-    const std::u32string text = utf8_decode(utf8);
+// Text is measured and drawn dozens of times a frame: its working memory is kept from one to the next.
+namespace {
+struct Scratch {
+    std::u32string text;
+    std::vector<GlyphRef> refs;
+    TextLayout lay;
+};
+Scratch& scratch() {
+    static thread_local Scratch s;
+    return s;
+}
+} // namespace
+
+void GameFont::lay_out(float x, float y, std::string_view utf8, const TextStyle& style, TextLayout& out) const {
+    std::u32string& text = scratch().text;
+    std::vector<GlyphRef>& refs = scratch().refs;
+    utf8_decode(utf8, text);
     // (the kanji font read only for a text with characters past Latin: a European game may never need its MBs)
     const bool wide = std::any_of(text.begin(), text.end(), [](char32_t c) { return c >= 0x2000; });
     const KanjiFont* k = wide ? owner_->kanji() : nullptr;
-    auto refs = map_unicode(text, *data_, k, owner_->jis());
-    return layout_text(refs, *data_, k, x, y, options(style));
+    map_unicode(text, *data_, k, owner_->jis(), refs);
+    layout_text(refs, *data_, k, x, y, options(style), out);
 }
 
-SDL_FPoint GameFont::measure(std::string_view utf8, const TextStyle& style) const {
-    TextLayout lay = layout(0, 0, utf8, style);
-    return {lay.width, lay.height};
+void GameFont::lay_out_game(float x, float y, ByteSpan game_text, const TextStyle& style, TextLayout& out) const {
+    std::vector<GlyphRef>& refs = scratch().refs;
+    map_game_text(game_text, refs);
+    const bool wide = std::any_of(refs.begin(), refs.end(), [](const GlyphRef& g) { return g.kanji; });
+    layout_text(refs, *data_, wide ? owner_->kanji() : nullptr, x, y, options(style), out);
+}
+
+TextLayout GameFont::layout(float x, float y, std::string_view utf8, const TextStyle& style) const {
+    TextLayout lay;
+    lay_out(x, y, utf8, style, lay);
+    return lay;
 }
 
 TextLayout GameFont::layout_game(float x, float y, ByteSpan game_text, const TextStyle& style) const {
-    std::vector<GlyphRef> refs = map_game_text(game_text);
-    const bool wide = std::any_of(refs.begin(), refs.end(), [](const GlyphRef& g) { return g.kanji; });
-    return layout_text(refs, *data_, wide ? owner_->kanji() : nullptr, x, y, options(style));
+    TextLayout lay;
+    lay_out_game(x, y, game_text, style, lay);
+    return lay;
+}
+
+SDL_FPoint GameFont::measure(std::string_view utf8, const TextStyle& style) const {
+    TextLayout& lay = scratch().lay;
+    lay_out(0, 0, utf8, style, lay);
+    return {lay.width, lay.height};
 }
 
 SDL_FPoint GameFont::measure_game(ByteSpan game_text, const TextStyle& style) const {
-    TextLayout lay = layout_game(0, 0, game_text, style);
+    TextLayout& lay = scratch().lay;
+    lay_out_game(0, 0, game_text, style, lay);
     return {lay.width, lay.height};
 }
 
 SDL_FRect GameFont::draw(float x, float y, std::string_view utf8, const TextStyle& style) {
-    return render(layout(x, y, utf8, style), style);
+    TextLayout& lay = scratch().lay;
+    lay_out(x, y, utf8, style, lay);
+    return render(lay, style);
 }
 
 SDL_FRect GameFont::draw_game(float x, float y, ByteSpan game_text, const TextStyle& style) {
-    return render(layout_game(x, y, game_text, style), style);
+    TextLayout& lay = scratch().lay;
+    lay_out_game(x, y, game_text, style, lay);
+    return render(lay, style);
 }
 
 SDL_FRect GameFont::render(const TextLayout& lay, const TextStyle& style) {

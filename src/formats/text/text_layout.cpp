@@ -7,6 +7,13 @@ namespace gt3r::text {
 std::vector<GlyphRef> map_unicode(std::u32string_view text, const LatinFont& font, const KanjiFont* kanji,
                                   const JisTable* jis) {
     std::vector<GlyphRef> out;
+    map_unicode(text, font, kanji, jis, out);
+    return out;
+}
+
+void map_unicode(std::u32string_view text, const LatinFont& font, const KanjiFont* kanji, const JisTable* jis,
+                 std::vector<GlyphRef>& out) {
+    out.clear();
     out.reserve(text.size());
     for (char32_t c : text) {
         if (c == '\n' || c == '\r') {
@@ -26,11 +33,16 @@ std::vector<GlyphRef> map_unicode(std::u32string_view text, const LatinFont& fon
         }
         out.push_back({false, u16('?')});
     }
-    return out;
 }
 
 std::vector<GlyphRef> map_game_text(ByteSpan s) {
     std::vector<GlyphRef> out;
+    map_game_text(s, out);
+    return out;
+}
+
+void map_game_text(ByteSpan s, std::vector<GlyphRef>& out) {
+    out.clear();
     for (size_t i = 0; i < s.size() && s[i]; ++i) {
         u8 b = s[i];
         if (b < 0x80) {
@@ -44,12 +56,20 @@ std::vector<GlyphRef> map_game_text(ByteSpan s) {
         else if (b <= 0x8F)
             out.push_back({false, iso8859_to_font_code(b - 0x80, c)}); // kNoCode is skipped like the game
     }
-    return out;
 }
 
 TextLayout layout_text(const std::vector<GlyphRef>& glyphs, const LatinFont& font, const KanjiFont* kanji, float x,
                        float y, const LayoutOptions& opt) {
     TextLayout lay;
+    layout_text(glyphs, font, kanji, x, y, opt, lay);
+    return lay;
+}
+
+void layout_text(const std::vector<GlyphRef>& glyphs, const LatinFont& font, const KanjiFont* kanji, float x, float y,
+                 const LayoutOptions& opt, TextLayout& lay) {
+    lay.quads.clear();
+    lay.quads.reserve(glyphs.size());
+    lay.lines = 1;
     const float sx = opt.scale_x, sy = opt.scale_y;
     const float line_advance = font.line_height * sy + opt.line_spacing;
     float pen = 0, base = 0, widest = 0;
@@ -122,7 +142,6 @@ TextLayout layout_text(const std::vector<GlyphRef>& glyphs, const LatinFont& fon
     }
     lay.x = ox;
     lay.y = baseline - ascent;
-    return lay;
 }
 
 } // namespace gt3r::text

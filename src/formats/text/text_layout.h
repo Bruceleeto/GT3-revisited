@@ -63,9 +63,15 @@ std::vector<GlyphRef> map_unicode(std::u32string_view text, const LatinFont& fon
 // Maps a game-encoded string exactly like the game: ASCII and {0x80+N, c}
 // escapes to the Latin font, EUC-JP pairs to the kanji font.
 std::vector<GlyphRef> map_game_text(ByteSpan text);
+// The same into `out`, its memory reused (text drawn every frame).
+void map_unicode(std::u32string_view text, const LatinFont& font, const KanjiFont* kanji, const JisTable* jis,
+                 std::vector<GlyphRef>& out);
+void map_game_text(ByteSpan text, std::vector<GlyphRef>& out);
 
 // Lays out at (x, y). `kanji` may be null (kanji are then skipped).
 TextLayout layout_text(const std::vector<GlyphRef>& glyphs, const LatinFont& font, const KanjiFont* kanji, float x,
                        float y, const LayoutOptions& opt);
+void layout_text(const std::vector<GlyphRef>& glyphs, const LatinFont& font, const KanjiFont* kanji, float x, float y,
+                 const LayoutOptions& opt, TextLayout& out);
 
 } // namespace gt3r::text

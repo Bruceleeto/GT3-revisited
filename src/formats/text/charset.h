@@ -91,6 +91,7 @@ std::string encode_game_text(std::u32string_view s, const JisTable* jis);
 
 // Minimal UTF-8 helpers. Invalid sequences decode to U+FFFD.
 std::u32string utf8_decode(std::string_view s);
+void utf8_decode(std::string_view s, std::u32string& out); // (into `out`, its memory reused)
 void utf8_append(std::string& out, char32_t c);
 std::string utf8_encode(std::u32string_view s);
 

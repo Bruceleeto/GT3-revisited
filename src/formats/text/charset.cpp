@@ -288,6 +288,12 @@ std::string encode_game_text(std::u32string_view s, const JisTable* jis) {
 
 std::u32string utf8_decode(std::string_view s) {
     std::u32string out;
+    utf8_decode(s, out);
+    return out;
+}
+
+void utf8_decode(std::string_view s, std::u32string& out) {
+    out.clear();
     size_t i = 0;
     while (i < s.size()) {
         u8 b = u8(s[i]);
@@ -315,7 +321,6 @@ std::u32string utf8_decode(std::string_view s) {
         out.push_back(c);
         i += n + 1;
     }
-    return out;
 }
 
 void utf8_append(std::string& out, char32_t c) {
