@@ -25,6 +25,9 @@ namespace {
 
 constexpr float kNear = 0.2f;
 constexpr float kCourseDepth = 256.0f; // depth_scale of everything but the sky
+// A pass on a surface is at its very depth, and the PVR's rounding lets either win: the later lists a little nearer the eye.
+constexpr float kNearer = 1.0f / 512;
+constexpr float kListDepth[3] = {kCourseDepth, kCourseDepth * (1 + kNearer / 2), kCourseDepth * (1 + kNearer)}; // OP, PT, TR
 constexpr float kFar = 4000.0f; // metres: scenery groups wholly beyond are skipped
 
 enum { OP, PT, TR, ADD, SUM, KINDS }; // how a strip is drawn (ADD: + its colour x alpha; SUM: + its colour)
@@ -1120,7 +1123,10 @@ void draw_car(const dc_placed& p, int list) {
         draw_points(c, c->set[set], m, list, k);
     };
     part(DCM_WORLD, p.body);
+    const float ds = depth_scale;
+    depth_scale = ds * (1 + 2 * kNearer); // (on the body's own, in any list)
     part(p.braking ? DCM_LAMPS_ON : DCM_LAMPS_OFF, p.body);
+    depth_scale = ds;
     for (int i = 0; i < 4; ++i) part(DCM_BRAKE + i, p.hub[i]), part(DCM_WHEEL + i, p.wheel[i]), part(DCM_BAND + i, p.band[i]);
 }
 
@@ -1162,7 +1168,7 @@ extern "C" void dc_render_list(const dc_course* c, const dc_placed* models, int 
             PERF_MARK(PM_SKY);
             depth_scale = 1.0f;
             draw_set(c, c->set[DCM_SKY], sky_m, list, false, nullptr, true);
-            depth_scale = kCourseDepth;
+            depth_scale = kListDepth[list];
             fog_most = most, fog_near = from;
             draw_set(c, c->set[DCM_FAR], W.cam, list, false, nullptr, true);
         }
@@ -1176,7 +1182,7 @@ extern "C" void dc_render_list(const dc_course* c, const dc_placed* models, int 
         draw_set(c, c->set[DCM_WORLD], W.cam, list, true, nullptr, true, nodes);
     }
     PERF_MARK(PM_CARS);
-    depth_scale = kCourseDepth, fog_most = most, fog_near = from;
+    depth_scale = kListDepth[list], fog_most = most, fog_near = from;
     for (int i = 0; i < n; ++i)
         if (models[i].model) draw_car(models[i], list);
 }
