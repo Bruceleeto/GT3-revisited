@@ -295,3 +295,15 @@ void dcsim_report(const char *why)
     report(why);
     pthread_mutex_unlock(&lock);
 }
+
+/* ---- the renderer (src/platform/dc/dc_render.h): none here, the race runs headless -------------------------------- */
+
+typedef struct dc_course dc_course;
+int dc_render_init(void) { return 1; }
+dc_course *dc_course_load(const char *path) { (void)path; return NULL; }
+void dc_course_free(dc_course *c) { (void)c; }
+void dc_render_frame(const dc_course *c, const void *models, int n, const void *cam, void *stats)
+{
+    (void)c, (void)models, (void)n, (void)cam, (void)stats;
+}
+void dc_chase_cam(const float pos[3], const float rot[9], void *cam) { (void)pos, (void)rot, (void)cam; }

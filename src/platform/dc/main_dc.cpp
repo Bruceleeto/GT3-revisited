@@ -1,6 +1,10 @@
-// The Dreamcast build's entry point, for now a headless race: the files make assets extracted, read as /pc through
-// dcload, a 6-car race of GT3's physics and the time each race step takes. No picture, no sound.
+// The Dreamcast build's entry point, for now a race test: the files make assets extracted, read as /pc through dcload,
+// a 6-car race of GT3's physics, the player's car driven by its AI, and the course and the cars drawn behind it
+// (pc/dc/crs/<course>.dcm and pc/dc/car/<model>.dcm, src/platform/dc/dc_render.cpp; headless when the course is not
+// there). The race step's and the frame's times. No sound.
 //   gt3r.elf [pc dir] [event] [steps]     (defaults: /pc, the arcade's first event, 1800 steps)
+
+#include "platform/dc/dc_render.h"
 
 #include "base/log.h"
 #include "disc/core_image.h"
@@ -17,8 +21,10 @@
 #include <chrono>
 #include <cstdio>
 #include <exception>
+#include <map>
 #include <memory>
 #include <string>
+#include <vector>
 
 using namespace gt3r;
 namespace ex = gt3r::sim::exact;
@@ -27,6 +33,16 @@ namespace ex = gt3r::sim::exact;
 extern "C" void dcsim_report(const char* why) __attribute__((weak));
 
 namespace {
+
+// A car's state as the renderer places it: rot row-major from the orientation (world = rot x car + pos).
+dc_placed place(const dc_course* model, const sim::VehicleState& s) {
+    const sim::Quat& q = s.orientation;
+    return dc_placed{model,
+                     {s.position.x, s.position.y, s.position.z},
+                     {1 - 2 * (q.y * q.y + q.z * q.z), 2 * (q.x * q.y - q.w * q.z), 2 * (q.x * q.z + q.w * q.y),
+                      2 * (q.x * q.y + q.w * q.z), 1 - 2 * (q.x * q.x + q.z * q.z), 2 * (q.y * q.z - q.w * q.x),
+                      2 * (q.x * q.z - q.w * q.y), 2 * (q.y * q.z + q.w * q.x), 1 - 2 * (q.x * q.x + q.y * q.y)}};
+}
 
 int run(const std::string& dir, const std::string& event, int steps) {
     std::unique_ptr<Volume> vol = Volume::open_folder(dir);
@@ -65,16 +81,64 @@ int run(const std::string& dir, const std::string& event, int steps) {
     if (!field) return std::printf("no race: %s\n", err.c_str()), 1;
     std::printf("race: %s on %s, %zu cars\n", event.c_str(), ev->course.c_str(), size_t(race::exact_race_of(*field)->size()));
 
+    if (!field->player().ai_take_over()) std::printf("the player's car stays on the grid (no AI take-over)\n");
+
+    // The course drawn, when it was converted (make assets) and the PVR starts.
+    dc_course* drawn = nullptr;
+    if (dc_render_init() == 0) {
+        const std::string dcm = dir + "/dc/crs/" + ev->course + ".dcm";
+        if (!(drawn = dc_course_load(dcm.c_str()))) std::printf("%s: not loaded, headless\n", dcm.c_str());
+    }
+    // The field's cars, each model once: the player's first (its textures first into VRAM), then the opponents'.
+    std::map<std::string, dc_course*> car_models;
+    std::vector<const dc_course*> opponent_model;
+    auto car_model = [&](const std::string& model) -> const dc_course* {
+        if (!drawn || model.empty()) return nullptr;
+        auto [it, fresh] = car_models.emplace(model, nullptr);
+        if (fresh) {
+            const std::string dcm = dir + "/dc/car/" + model + ".dcm";
+            if (!(it->second = dc_course_load(dcm.c_str()))) std::printf("%s: not loaded\n", dcm.c_str());
+        }
+        return it->second;
+    };
+    std::string player_model;
+    if (const data::CarVariant* v = db.variant(ev->entries.front()))
+        if (const data::Car* c = db.car(v->car)) player_model = db.model_of(*c);
+    const dc_course* player_car = car_model(player_model);
+    for (int i = 0; i < field->opponents(); ++i) opponent_model.push_back(car_model(field->opponent_model(i)));
+
     using clock = std::chrono::steady_clock;
-    double worst = 0, total = 0;
+    double worst = 0, total = 0, frame_total = 0, frame_worst = 0;
+    dc_stats stats{};
     for (int k = 0; k < steps; ++k) {
         const auto t0 = clock::now();
         field->player().step(sim::ControlInputs{}, 1.0 / 60.0);
-        const double us = std::chrono::duration<double, std::micro>(clock::now() - t0).count();
+        const auto t1 = clock::now();
+        const double us = std::chrono::duration<double, std::micro>(t1 - t0).count();
         total += us, worst = us > worst ? us : worst;
+        if (drawn) {
+            dc_placed cars[8];
+            int n = 0;
+            cars[n++] = place(player_car, field->player().state());
+            for (int i = 0; i < field->opponents() && n < 8; ++i) cars[n++] = place(opponent_model[size_t(i)], field->opponent_state(i));
+            dc_cam cam;
+            dc_chase_cam(cars[0].pos, cars[0].rot, &cam);
+            dc_render_frame(drawn, cars, n, &cam, &stats);
+            const double ms = std::chrono::duration<double, std::milli>(clock::now() - t1).count();
+            frame_total += ms, frame_worst = ms > frame_worst ? ms : frame_worst;
+        }
         if (k == 0 && dcsim_report) dcsim_report("racing");
-        if ((k + 1) % 600 == 0) std::printf("step %d: %.0f us on average, worst %.0f\n", k + 1, total / (k + 1), worst);
+        if ((k + 1) % 600 == 0) {
+            std::printf("step %d: %.0f us on average, worst %.0f\n", k + 1, total / (k + 1), worst);
+            if (drawn)
+                std::printf("  frame (CPU, with the wait for the PVR): %.1f ms on average, worst %.1f; now %u groups, %u strips, "
+                            "%u vertices; textures %u KB in VRAM, %u not\n",
+                            frame_total / (k + 1), frame_worst, stats.groups, stats.strips, stats.verts, stats.tex_kb,
+                            stats.tex_missing);
+        }
     }
+    for (auto& [model, m] : car_models) dc_course_free(m);
+    dc_course_free(drawn);
     // The same on every machine when the physics is: compare with the PC's.
     std::printf("race hash after %d steps: %016llx\n", steps, (unsigned long long)ex::race_hash(*race::exact_race_of(*field)));
     return 0;
