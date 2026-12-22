@@ -932,7 +932,7 @@ void RaceScreen::add_screen_passes(render::DrawOptions& o, const SDL_FRect& rect
 // GT3R_SHOT_STEP with --shot: the frame's camera and cars beside the shot (<shot>.txt), for the Dreamcast to draw the same
 // scene (tools/compare_frames.sh, src/platform/dc/main_dc.cpp):
 //   course <label> / eye x y z / view r0 r1 r2 u0 u1 u2 b0 b1 b2 (the view's rows, +z behind) / fovy <radians> <aspect x kPixelAspect>
-//   car <model> x y z qw qx qy qz, the player's first
+//   env <dc_env's words in hex> / car <model> x y z qw qx qy qz, the player's first / at <dc_placed's words from body on>
 void RaceScreen::write_shot_scene(App& app, float aspect, bool own_car, int hidden) {
     static const int step = [] {
         const char* f = SDL_getenv("GT3R_SHOT_STEP");
@@ -945,31 +945,128 @@ void RaceScreen::write_shot_scene(App& app, float aspect, bool own_car, int hidd
     std::fprintf(out, "course %s\neye %.9g %.9g %.9g\nview", v.course.c_str(), v.eye[0], v.eye[1], v.eye[2]);
     for (float x : v.view) std::fprintf(out, " %.9g", x);
     std::fprintf(out, "\nfovy %.9g %.9g\n", v.fovy, v.aspect);
-    for (const platform::RaceViewCar& c : v.cars)
+    const auto words = [&](const char* key, const void* at, size_t bytes) {
+        std::fprintf(out, "%s", key);
+        for (size_t i = 0; i < bytes; i += 4) std::fprintf(out, " %x", *reinterpret_cast<const u32*>(static_cast<const u8*>(at) + i));
+        std::fprintf(out, "\n");
+    };
+    words("env", &v.env, sizeof v.env);
+    for (const platform::RaceViewCar& c : v.cars) {
         std::fprintf(out, "car %s %.9g %.9g %.9g %.9g %.9g %.9g %.9g\n", c.model.c_str(), c.pos[0], c.pos[1], c.pos[2],
                      c.quat[0], c.quat[1], c.quat[2], c.quat[3]);
+        words("at", c.at.body, offsetof(dc_placed, shadow) + sizeof c.at.shadow - offsetof(dc_placed, body));
+    }
     std::fclose(out);
+}
+
+// A car as platform/race_view.h's scene has it: placed as CarVisual::add_items does (race/race_scene.cpp).
+static void place_car(dc_placed& at, const sim::VehicleState& s, const sim::VehicleSetup& setup) {
+    const auto put = [](float (&o)[12], const render::Mat4& m) {
+        for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 4; ++c) o[r * 4 + c] = m.at(r, c);
+    };
+    const sim::Quat& q = s.orientation;
+    render::Mat4 world;
+    const float rot[9] = {1 - 2 * (q.y * q.y + q.z * q.z), 2 * (q.x * q.y - q.w * q.z),     2 * (q.x * q.z + q.w * q.y),
+                          2 * (q.x * q.y + q.w * q.z),     1 - 2 * (q.x * q.x + q.z * q.z), 2 * (q.y * q.z - q.w * q.x),
+                          2 * (q.x * q.z - q.w * q.y),     2 * (q.y * q.z + q.w * q.x),     1 - 2 * (q.x * q.x + q.y * q.y)};
+    for (int k = 0; k < 9; ++k) world.at(k / 3, k % 3) = rot[k];
+    world.at(0, 3) = s.position.x, world.at(1, 3) = s.position.y, world.at(2, 3) = s.position.z;
+    const float lift = setup.wheels[0].ride_height > 0 ? setup.wheels[0].ride_height : 0.13f;
+    put(at.body, world * render::translate({0, lift, 0}));
+    for (size_t i = 0; i < 4; ++i) {
+        const sim::WheelState& w = s.wheels[i];
+        const sim::VehicleSetup::Wheel& sw = setup.wheels[i];
+        const float camber = i & 1 ? -w.camber : w.camber;
+        const render::Mat4 centre = world * render::translate({sw.rest_center.x, sw.rest_center.y + (w.suspension - sw.static_suspension), sw.rest_center.z});
+        const render::Mat4 hub = centre * render::rotate_y(-w.steer_angle) * render::rotate_z(camber);
+        put(at.hub[i], hub), put(at.wheel[i], hub * render::rotate_x(-w.spin_angle)), put(at.band[i], centre * render::rotate_z(camber));
+    }
+    render::Vec3 p[4], mid;
+    for (size_t i = 0; i < 4; ++i) p[i] = {s.wheels[i].contact.x, s.wheels[i].contact.y, s.wheels[i].contact.z}, mid = mid + p[i] * 0.25f;
+    const render::Vec3 back = render::normalize(p[2] + p[3] - p[0] - p[1]);
+    const render::Vec3 up = render::normalize(render::cross(back, render::normalize(p[1] + p[3] - p[0] - p[2])));
+    const render::Vec3 right = render::normalize(render::cross(up, back)), *col[4] = {&right, &up, &back, &mid};
+    for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 4; ++c) at.ground[r * 4 + c] = (&col[c]->x)[r];
+    at.nshadow = render::length(back) > 0.5f && up.y > 0.3f ? 0 : -1; // (-1: none, in the air)
 }
 
 // The frame's 3D as a scene (platform/race_view.h): the course, the camera, the cars but the hidden one.
 platform::RaceView RaceScreen::race_view(const SDL_FRect& rect, bool own_car, int hidden) const {
     platform::RaceView v;
     v.course = course_label_for_dirt_;
-    const render::Vec3 e = camera_.eye();
+    const render::Vec3 at_eye = camera_.eye();
     const render::Mat4 m = camera_.view();
-    v.eye[0] = e.x, v.eye[1] = e.y, v.eye[2] = e.z;
+    v.eye[0] = at_eye.x, v.eye[1] = at_eye.y, v.eye[2] = at_eye.z;
     for (int r = 0; r < 3; ++r)
         for (int c = 0; c < 3; ++c) v.view[r * 3 + c] = m.at(r, c);
     v.fovy = camera_.fovy(), v.aspect = rect.w / rect.h * CameraRig::kPixelAspect;
     v.rect[0] = rect.x, v.rect[1] = rect.y, v.rect[2] = rect.w, v.rect[3] = rect.h;
-    auto car = [&](const std::string& model, const sim::VehicleState& s) {
-        const sim::Quat& q = s.orientation;
-        v.cars.push_back({model, {s.position.x, s.position.y, s.position.z}, {q.w, q.x, q.y, q.z}});
+    const SunParams& e = sun_.params();
+    v.env = {};
+    v.env.fog_b = 1;
+    render::DrawOptions day; // the cars' lights by day; the first is the road's sheen where the course has none of its own
+    if (e.has_env) {
+        v.env.fog_a = e.fog_a, v.env.fog_b = std::clamp(e.fog_b, 0.0f, 1.0f);
+        for (size_t k = 0; k < 3; ++k) v.env.fog_rgb[k] = std::clamp(e.fog_rgb[k], 0.0f, 1.0f);
+        v.env.panorama[0] = e.panorama[0], v.env.panorama[1] = e.panorama[1];
+    }
+    if (e.has_env && e.car_light_mask) e.day_car_lights(day);
+    const CarShadowParams sh = shadows_on_ ? shadow_params() : CarShadowParams{};
+    for (int k = 0; k < 3; ++k) v.env.shadow_rgb[k] = sh.rgb[k];
+    v.env.shadow_alpha = sh.enabled ? sh.alpha_scale : 0;
+    v.env.reflection = 1;
+    const auto lights = [](dc_lights& o, const render::ItemLights& l) {
+        o.n = std::min(l.count, 4);
+        std::memcpy(o.ambient, l.ambient, sizeof o.ambient), std::memcpy(o.dir, l.dir, sizeof o.dir);
+        std::memcpy(o.diffuse, l.diffuse, sizeof o.diffuse), std::memcpy(o.specular, l.specular, sizeof o.specular);
     };
-    if (own_car) car(player_model_, render_state_);
+    const auto day_lights = [&](dc_lights& o, const float scale[3]) {
+        o = {};
+        o.n = 1 + std::min(day.fill_count, 3);
+        for (int k = 0; k < 3; ++k) {
+            o.ambient[k] = day.light_ambient[k] * scale[0];
+            o.dir[0][k] = (&day.light_dir.x)[k], o.diffuse[0][k] = day.light_diffuse[k] * scale[1], o.specular[0][k] = day.light_specular[k] * scale[2];
+            for (int i = 1; i < o.n; ++i) {
+                o.dir[i][k] = day.fill_dir[i - 1][k];
+                o.diffuse[i][k] = day.fill_diffuse[i - 1][k] * scale[1], o.specular[i][k] = day.fill_specular[i - 1][k] * scale[2];
+            }
+        }
+    };
+    render::ItemLights own;
+    if (e.has_env) e.course_lights(own);
+    constexpr float whole[3] = {1, 1, 1};
+    if (own.count) lights(v.env.lights, own);
+    else day_lights(v.env.lights, whole);
+    auto car = [&](const std::string& model, const sim::VehicleState& s, const sim::VehicleSetup& setup, size_t slot) {
+        const sim::Quat& q = s.orientation;
+        v.cars.push_back({model, {s.position.x, s.position.y, s.position.z}, {q.w, q.x, q.y, q.z}, {}});
+        dc_placed& at = v.cars.back().at;
+        place_car(at, s, setup);
+        const size_t kept = item_lights_.size();
+        const CarLook look = car_look(s, slot == 0, slot);
+        if (look.lights) lights(at.lights, *look.lights);
+        else day_lights(at.lights, look.light_scale);
+        at.reflection = look.reflection, at.lamp = brake_lamps_.factor(slot), at.braking = brake_lamps_.now(slot);
+        // its shadows' shifts, on the ground's right and back
+        const auto shadow = [&](const render::Vec3& d, float strength) {
+            float* o = at.shadow[at.nshadow++];
+            o[0] = d.x * at.ground[0] + d.y * at.ground[4] + d.z * at.ground[8];
+            o[1] = d.x * at.ground[2] + d.y * at.ground[6] + d.z * at.ground[10];
+            o[2] = strength;
+        };
+        if (!sh.enabled) at.nshadow = -1;
+        if (at.nshadow == 0) {
+            for (int k = 0; k < std::min(look.lamp_shadows, 4); ++k) shadow(look.lamp_shear[k], look.lamp_alpha[k]);
+            if (look.lamp_shadows == 0) shadow(sh.shear, look.shadow * sh.alpha_scale);
+        }
+        while (item_lights_.size() > kept) item_lights_.pop_back(); // (copied)
+    };
+    if (own_car) car(player_model_, render_state_, vehicle_->setup(), 0);
     const RaceField* f = exact_field();
     for (int i = 0; f && i < f->opponents(); ++i)
-        if (i != hidden) car(f->opponent_model(i), opponent_view_state(i));
+        if (i != hidden) car(f->opponent_model(i), opponent_view_state(i), f->opponent_setup(i), 2 + size_t(i));
     return v;
 }
 

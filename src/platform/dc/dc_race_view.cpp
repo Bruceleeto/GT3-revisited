@@ -23,6 +23,7 @@ std::map<std::string, dc_course*> g_cars;
 bool g_ready, g_pending;
 dc_cam g_cam;
 dc_placed g_placed[16];
+dc_env g_env;
 int g_n;
 
 dc_course* car_model(const std::string& model) {
@@ -63,17 +64,13 @@ bool draw_race_view(const RaceView& v) {
     }
     g_cam.focal = focal;
     g_cam.cx = x0 + w * 0.5f, g_cam.cy = y0 + h * 0.5f;
+    g_env = v.env;
     g_n = 0;
     for (const RaceViewCar& c : v.cars) {
         if (g_n == 16) break;
-        const float qw = c.quat[0], qx = c.quat[1], qy = c.quat[2], qz = c.quat[3];
         dc_placed& p = g_placed[g_n++];
+        p = c.at;
         p.model = car_model(c.model);
-        for (int k = 0; k < 3; ++k) p.pos[k] = c.pos[k];
-        const float rot[9] = {1 - 2 * (qy * qy + qz * qz), 2 * (qx * qy - qw * qz),     2 * (qx * qz + qw * qy),
-                              2 * (qx * qy + qw * qz),     1 - 2 * (qx * qx + qz * qz), 2 * (qy * qz - qw * qx),
-                              2 * (qx * qz - qw * qy),     2 * (qy * qz + qw * qx),     1 - 2 * (qx * qx + qy * qy)};
-        for (int k = 0; k < 9; ++k) p.rot[k] = rot[k];
     }
     g_pending = true;
     return true;
@@ -85,7 +82,7 @@ bool draw_race_view(const RaceView& v) {
 // drew none this frame.
 extern "C" void dc_race_view_list(int pvr_list) {
     if (!g_pending) return;
-    dc_render_list(g_course, g_placed, g_n, &g_cam, pvr_list, nullptr);
+    dc_render_list(g_course, g_placed, g_n, &g_cam, &g_env, pvr_list, nullptr);
 }
 
 extern "C" void dc_race_view_done(void) { g_pending = false; }

@@ -22,7 +22,9 @@
 #include "vfs/vfs.h"
 
 #include <chrono>
+#include <cstddef>
 #include <cstdio>
+#include <cstring>
 #include <cmath>
 #include <exception>
 #include <fstream>
@@ -40,14 +42,25 @@ extern "C" void dcsim_report(const char* why) __attribute__((weak));
 
 namespace {
 
-// A car's state as the renderer places it: rot row-major from the orientation (world = rot x car + pos).
+// A car's state as the renderer places it, its wheels straight and its light a plain one from above.
 dc_placed place(const dc_course* model, const sim::VehicleState& s) {
     const sim::Quat& q = s.orientation;
-    return dc_placed{model,
-                     {s.position.x, s.position.y, s.position.z},
-                     {1 - 2 * (q.y * q.y + q.z * q.z), 2 * (q.x * q.y - q.w * q.z), 2 * (q.x * q.z + q.w * q.y),
-                      2 * (q.x * q.y + q.w * q.z), 1 - 2 * (q.x * q.x + q.z * q.z), 2 * (q.y * q.z - q.w * q.x),
-                      2 * (q.x * q.z - q.w * q.y), 2 * (q.y * q.z + q.w * q.x), 1 - 2 * (q.x * q.x + q.y * q.y)}};
+    dc_placed p{};
+    p.model = model;
+    const float m[12] = {1 - 2 * (q.y * q.y + q.z * q.z), 2 * (q.x * q.y - q.w * q.z), 2 * (q.x * q.z + q.w * q.y), s.position.x,
+                         2 * (q.x * q.y + q.w * q.z), 1 - 2 * (q.x * q.x + q.z * q.z), 2 * (q.y * q.z - q.w * q.x), s.position.y,
+                         2 * (q.x * q.z - q.w * q.y), 2 * (q.y * q.z + q.w * q.x), 1 - 2 * (q.x * q.x + q.y * q.y), s.position.z};
+    std::memcpy(p.body, m, sizeof m);
+    for (int i = 0; i < 4; ++i) std::memcpy(p.wheel[i], m, sizeof m), std::memcpy(p.hub[i], m, sizeof m), std::memcpy(p.band[i], m, sizeof m);
+    p.nshadow = -1;
+    p.lights.n = 1, p.lights.dir[0][1] = 1;
+    for (int k = 0; k < 3; ++k) p.lights.ambient[k] = p.lights.diffuse[0][k] = 0.5f;
+    return p;
+}
+
+// Words in hex as RaceScreen::write_shot_scene has them.
+void read_words(std::istream& in, void* to, size_t bytes) {
+    for (size_t i = 0; i < bytes; i += 4) in >> std::hex >> *reinterpret_cast<u32*>(static_cast<u8*>(to) + i);
 }
 
 int run(const std::string& dir, const std::string& event, int steps) {
@@ -137,6 +150,8 @@ int run(const std::string& dir, const std::string& event, int steps) {
             dc_cam cam{};
             float view[9]{}, fovy = 0.8f, aspect = 4.0f / 3.0f;
             dc_placed cars[8];
+            dc_env env{};
+            env.fog_b = 1;
             int n = 0;
             for (std::string line; std::getline(in, line);) {
                 std::istringstream l(line);
@@ -155,6 +170,8 @@ int run(const std::string& dir, const std::string& event, int steps) {
                 else if (key == "view")
                     for (float& x : view) l >> x;
                 else if (key == "fovy") l >> fovy >> aspect;
+                else if (key == "env") read_words(l, &env, sizeof env);
+                else if (key == "at" && n) read_words(l, cars[n - 1].body, sizeof cars[0].shadow + offsetof(dc_placed, shadow) - offsetof(dc_placed, body));
                 else if (key == "car" && n < 8) {
                     std::string model;
                     sim::VehicleState s;
@@ -169,7 +186,7 @@ int run(const std::string& dir, const std::string& event, int steps) {
             for (int j = 0; j < 3; ++j) cam.r[j] = view[j] * xs, cam.u[j] = view[3 + j], cam.f[j] = -view[6 + j];
             cam.focal = 240.0f / std::tan(fovy * 0.5f);
             dc_stats stats{};
-            for (int k = 0; k < 3; ++k) dc_render_frame(drawn, cars, n, &cam, &stats); // (shown before it is read)
+            for (int k = 0; k < 3; ++k) dc_render_frame(drawn, cars, n, &cam, &env, &stats); // (shown before it is read)
             std::snprintf(name, sizeof name, "/shots/dc_%04d.ppm", frame);
             std::printf(dc_render_shot((dir + name).c_str()) ? "shot: cannot write %s%s\n" : "shot: %s%s\n", dir.c_str(), name);
         }
@@ -199,8 +216,10 @@ int run(const std::string& dir, const std::string& event, int steps) {
             cars[n++] = place(player_car, field->player().state());
             for (int i = 0; i < field->opponents() && n < 8; ++i) cars[n++] = place(opponent_model[size_t(i)], field->opponent_state(i));
             dc_cam cam;
-            dc_chase_cam(cars[0].pos, cars[0].rot, &cam);
-            dc_render_frame(drawn, cars, n, &cam, &stats);
+            const float* m = cars[0].body;
+            const float pos[3] = {m[3], m[7], m[11]}, rot[9] = {m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]};
+            dc_chase_cam(pos, rot, &cam);
+            dc_render_frame(drawn, cars, n, &cam, nullptr, &stats);
             const double ms = std::chrono::duration<double, std::milli>(clock::now() - t1).count();
             frame_total += ms, frame_worst = ms > frame_worst ? ms : frame_worst;
         }

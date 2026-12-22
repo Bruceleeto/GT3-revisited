@@ -303,8 +303,8 @@ int dc_render_init(void) { return 1; }
 dc_course *dc_course_load(const char *path) { (void)path; return NULL; }
 void dc_course_free(dc_course *c) { (void)c; }
 int dc_render_shot(const char *path) { (void)path; return 1; }
-void dc_render_frame(const dc_course *c, const void *models, int n, const void *cam, void *stats)
+void dc_render_frame(const dc_course *c, const void *models, int n, const void *cam, const void *env, void *stats)
 {
-    (void)c, (void)models, (void)n, (void)cam, (void)stats;
+    (void)c, (void)models, (void)n, (void)cam, (void)env, (void)stats;
 }
 void dc_chase_cam(const float pos[3], const float rot[9], void *cam) { (void)pos, (void)rot, (void)cam; }
