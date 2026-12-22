@@ -52,11 +52,14 @@ void dc_hold_drawn(const std::string& course, const std::vector<std::string>& ca
             dcm_texture t;
             ok = std::fread(&t, sizeof t, 1, f) == 1 && !std::fseek(f, long(t.size), SEEK_CUR);
         }
-        for (int k = 0; ok && k < DCM_SETS; ++k) { // (dc_render.cpp's Set: groups, their grids and list bits, strips, 12-byte vertices)
+        const size_t extra = h.nprobes * sizeof(dcm_probe) + h.nmats * sizeof(dcm_material) + h.vis;
+        bytes += extra + h.ntex * 20;
+        ok = ok && !std::fseek(f, long(extra), SEEK_CUR);
+        for (int k = 0; ok && k < DCM_SETS; ++k) { // (dc_render.cpp's Set: groups, their grids and list bits, strips, 12-byte vertices, normals)
             dcm_set n;
             if (!(ok = std::fread(&n, sizeof n, 1, f) == 1)) break;
-            bytes += n.ngroups * (sizeof(dcm_group) + 21) + n.nstrips * sizeof(dcm_strip) + size_t(n.nverts) * 12;
-            ok = !std::fseek(f, long(n.ngroups * sizeof(dcm_group) + n.nstrips * sizeof(dcm_strip) + n.nverts * sizeof(dcm_vert)), SEEK_CUR);
+            bytes += n.ngroups * (sizeof(dcm_group) + 21) + n.nstrips * sizeof(dcm_strip) + size_t(n.nverts) * (n.normals ? 16 : 12);
+            ok = !std::fseek(f, long(n.ngroups * sizeof(dcm_group) + n.nstrips * sizeof(dcm_strip) + n.nverts * (sizeof(dcm_vert) + (n.normals ? 4 : 0))), SEEK_CUR);
         }
         std::fclose(f);
         std::fprintf(stderr, "dc heap: %s drawn from %zu KB\n", path.c_str(), bytes >> 10);
