@@ -1,5 +1,7 @@
 #include "audio/audio_engine.h"
 
+#include "platform/dc_mimic.h"
+
 #include "audio/music_file.h"
 #include "base/config.h"
 #include "base/flight_recorder.h"
@@ -127,6 +129,7 @@ AudioEngine::~AudioEngine() {
 }
 
 bool AudioEngine::use_device(SDL_AudioDeviceID phys) {
+    if (platform::dc_paths()) return false; // (no sound there yet: not its memory either)
     // Both devices open before either stream moves, so a failure leaves the sound where it was.
     SDL_AudioDeviceID music = 0, voices = 0;
     if (!open_pair(phys, music, voices)) {

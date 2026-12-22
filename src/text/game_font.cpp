@@ -1,6 +1,7 @@
 #include "text/game_font.h"
 
 #include "base/log.h"
+#include "platform/dc_mimic.h"
 #include "vfs/vfs.h"
 
 #include <algorithm>
@@ -221,7 +222,10 @@ bool GameFonts::load(const Vfs& vfs, SDL_Renderer* renderer) {
                 }
                 f->atlas_[v] = t;
 #else
+                platform::dc_vram_only(true);
                 f->atlas_[v] = make_texture(renderer, int(shown.width), int(shown.height), shown.rgba.data());
+                platform::dc_vram_only(false);
+                if (platform::dc_paths()) std::vector<u32>().swap(const_cast<Tex1::Image&>(shown).rgba); // (as the Dreamcast)
 #endif
                 f->atlas_scale_[v][0] = float(shown.width) / float(img.width);
                 f->atlas_scale_[v][1] = float(shown.height) / float(img.height);

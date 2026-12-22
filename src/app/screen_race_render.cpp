@@ -8,6 +8,7 @@
 #include <limits>
 #include "base/frame_clock.h"
 #include "platform/render_scale.h"
+#include "platform/dc_mimic.h"
 #include "platform/race_view.h"
 #include "race/car_icon_camera.h"
 
@@ -1106,6 +1107,12 @@ void RaceScreen::render_drive(App& app, Ui& ui) {
         // (the player's car not drawn from inside it, as collect_items leaves it out on the PC)
         if (platform::draw_race_view)
             platform::draw_race_view(race_view(rect, !camera_.hides_car() && !camera_.body_blocks_view()));
+        else if (platform::dc_paths()) { // (Linux as the Dreamcast: its models counted)
+            const platform::RaceView v = race_view(rect, true);
+            std::vector<std::string> cars;
+            for (const platform::RaceViewCar& c : v.cars) cars.push_back(c.model);
+            platform::dc_hold_drawn(v.course, cars);
+        }
     } else {
 #if GT3R_XR
     if (vr_stereo(app, split)) { // both eyes; the HUD and menus below go onto the panel in front

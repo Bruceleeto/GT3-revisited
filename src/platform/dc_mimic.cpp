@@ -1,10 +1,14 @@
 #include "platform/dc_mimic.h"
 
+#include "platform/dc/dcm.h"
+
 #include <cstdio>
 #include <cstdlib>
 #include <new>
+#include <map>
 
 #if !defined(_arch_dreamcast)
+#include <SDL3/SDL_render.h>
 #include <dlfcn.h>
 #include <execinfo.h>
 #include <malloc.h>
@@ -20,6 +24,8 @@ namespace gt3r::platform {
 bool dc_paths() { return true; }
 std::string dc_root() { return "/pc/dc/"; }
 void dc_heap_report(int) {}
+void dc_vram_only(bool) {}
+void dc_hold_drawn(const std::string&, const std::vector<std::string>&) {}
 #else
 bool dc_paths() {
     static const bool on = [] {
@@ -31,6 +37,33 @@ bool dc_paths() {
 std::string dc_root() {
     const char* e = std::getenv("GT3R_DC_ROOT");
     return e && *e ? std::string(e) + "/" : std::string("pc/dc/");
+}
+void dc_hold_drawn(const std::string& course, const std::vector<std::string>& cars) {
+    if (!dc_paths()) return;
+    static std::map<std::string, std::vector<char>> held;
+    auto hold = [](const std::string& path) {
+        if (held.count(path)) return;
+        std::FILE* f = std::fopen(path.c_str(), "rb");
+        if (!f) return;
+        dcm_header h{};
+        size_t bytes = 0;
+        bool ok = std::fread(&h, sizeof h, 1, f) == 1;
+        for (uint32_t i = 0; ok && i < h.ntex; ++i) {
+            dcm_texture t;
+            ok = std::fread(&t, sizeof t, 1, f) == 1 && !std::fseek(f, long(t.size), SEEK_CUR);
+        }
+        for (int k = 0; ok && k < DCM_SETS; ++k) { // (dc_render.cpp's Set: groups, their grids and list bits, strips, 12-byte vertices)
+            dcm_set n;
+            if (!(ok = std::fread(&n, sizeof n, 1, f) == 1)) break;
+            bytes += n.ngroups * (sizeof(dcm_group) + 21) + n.nstrips * sizeof(dcm_strip) + size_t(n.nverts) * 12;
+            ok = !std::fseek(f, long(n.ngroups * sizeof(dcm_group) + n.nstrips * sizeof(dcm_strip) + n.nverts * sizeof(dcm_vert)), SEEK_CUR);
+        }
+        std::fclose(f);
+        std::fprintf(stderr, "dc heap: %s drawn from %zu KB\n", path.c_str(), bytes >> 10);
+        held[path].resize(bytes);
+    };
+    hold(dc_root() + "crs/" + course + ".dcm");
+    for (const std::string& c : cars) hold(dc_root() + "car/" + c + ".dcm");
 }
 #endif
 
@@ -126,8 +159,8 @@ void dump_live() {
     }
     unlock();
     std::fclose(f);
-    std::fprintf(stderr, "dc heap: in use %zu KB; %zu live blocks, %zu KB asked, written to %s\n", g_used.load() >> 10,
-                 count, total >> 10, path && *path ? path : "dc_heap.txt");
+    std::fprintf(stderr, "dc heap: in use %zu KB, peak %zu KB; %zu live blocks, %zu KB asked, written to %s\n",
+                 g_used.load() >> 10, g_peak.load() >> 10, count, total >> 10, path && *path ? path : "dc_heap.txt");
 }
 
 size_t limit() {
@@ -163,7 +196,7 @@ void* take(size_t n) {
     if (!p) throw std::bad_alloc();
     if (cap && tracking()) note(p, n);
     if (cap) {
-        const size_t now = g_used += malloc_usable_size(p);
+        const size_t now = g_used += malloc_usable_size(p) + sizeof(size_t); // (and the block's header)
         for (size_t peak = g_peak.load(); now > peak && !g_peak.compare_exchange_weak(peak, now);) {}
     }
     return p;
@@ -172,7 +205,7 @@ void* take(size_t n) {
 void give(void* p) {
     if (!p) return;
     if (limit()) {
-        const size_t n = malloc_usable_size(p);
+        const size_t n = malloc_usable_size(p) + sizeof(size_t);
         g_used -= n;
         if (tracking()) forget(p);
     }
@@ -180,6 +213,28 @@ void give(void* p) {
 }
 
 } // namespace
+
+// The Dreamcast's SDL layer keeps each 2D texture's pixels in RAM, 16-bit (sdl_dc.cpp): counted here at that size.
+namespace {
+std::map<SDL_Texture*, void*>& textures() {
+    static std::map<SDL_Texture*, void*> m;
+    return m;
+}
+bool g_vram_only = false;
+} // namespace
+void gt3r::platform::dc_vram_only(bool on) { g_vram_only = on; }
+extern "C" SDL_Texture* SDL_CreateTexture(SDL_Renderer* r, SDL_PixelFormat format, SDL_TextureAccess access, int w, int h) {
+    static const auto real = reinterpret_cast<decltype(&SDL_CreateTexture)>(dlsym(RTLD_NEXT, "SDL_CreateTexture"));
+    SDL_Texture* t = real(r, format, access, w, h);
+    if (t && limit() && !g_vram_only && access != SDL_TEXTUREACCESS_TARGET) textures()[t] = operator new(size_t(w) * h * 2);
+    return t;
+}
+extern "C" void SDL_DestroyTexture(SDL_Texture* t) {
+    static const auto real = reinterpret_cast<decltype(&SDL_DestroyTexture)>(dlsym(RTLD_NEXT, "SDL_DestroyTexture"));
+    if (limit())
+        if (auto it = textures().find(t); it != textures().end()) operator delete(it->second), textures().erase(it);
+    real(t);
+}
 
 void* operator new(size_t n) { return take(n); }
 void* operator new[](size_t n) { return take(n); }
