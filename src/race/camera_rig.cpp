@@ -514,19 +514,23 @@ void CameraRig::place(const sim::VehicleState& s, const sim::VehicleSetup& setup
     }
 }
 
-bool CameraRig::handle_event(const SDL_Event& e) {
+bool CameraRig::mouse_button(bool down) {
     if (mode_ != CameraMode::Orbit) return false;
-    switch (e.type) {
-    case SDL_EVENT_MOUSE_BUTTON_DOWN: dragging_ = true; return true;
-    case SDL_EVENT_MOUSE_BUTTON_UP: dragging_ = false; return true;
-    case SDL_EVENT_MOUSE_MOTION:
-        if (!dragging_) return false;
-        orbit_yaw_ -= e.motion.xrel * 0.01f;
-        orbit_pitch_ = std::clamp(orbit_pitch_ + e.motion.yrel * 0.01f, -0.2f, 1.45f);
-        return true;
-    case SDL_EVENT_MOUSE_WHEEL: orbit_dist_ = std::clamp(orbit_dist_ * std::exp(-e.wheel.y * 0.1f), 2.0f, 400.0f); return true;
-    default: return false;
-    }
+    dragging_ = down;
+    return true;
+}
+
+bool CameraRig::mouse_move(float dx, float dy) {
+    if (mode_ != CameraMode::Orbit || !dragging_) return false;
+    orbit_yaw_ -= dx * 0.01f;
+    orbit_pitch_ = std::clamp(orbit_pitch_ + dy * 0.01f, -0.2f, 1.45f);
+    return true;
+}
+
+bool CameraRig::mouse_wheel(float dy) {
+    if (mode_ != CameraMode::Orbit) return false;
+    orbit_dist_ = std::clamp(orbit_dist_ * std::exp(-dy * 0.1f), 2.0f, 400.0f);
+    return true;
 }
 
 void CameraRig::set_replay_aim(const render::Vec3& aim, const ReplayDirector::Pair* pair, const sim::VehicleState* partner,

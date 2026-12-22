@@ -15,11 +15,13 @@ namespace gt3r {
 
 using u8 = std::uint8_t;
 using u16 = std::uint16_t;
-using u32 = std::uint32_t;
+// (int and unsigned: newlib's int32_t is long, which std::min, max and clamp would not mix with int)
+using u32 = unsigned int;
 using u64 = std::uint64_t;
 using s8 = std::int8_t;
 using s16 = std::int16_t;
-using s32 = std::int32_t;
+using s32 = int;
+static_assert(sizeof(u32) == 4 && sizeof(s32) == 4);
 using s64 = std::int64_t;
 
 using Bytes = std::vector<u8>;

@@ -19,6 +19,7 @@
 #include "base/bytes.h"
 #include "sim/exact/program.h"
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -96,6 +97,10 @@ public:
     static ProgramData load(const CoreImage& core);
     // Every table zero and release p's, nothing located, its rules (the disc-free tests fill the tables with poke()).
     static ProgramData synthetic(Program p = Program::NtscU);
+    // What load() found, as bytes (make assets: pc/dc/program.bin), and back: the Dreamcast's search of CORE.GT3 takes
+    // seconds. nullopt for bytes of another layout.
+    Bytes save() const;
+    static std::optional<ProgramData> restore(ByteSpan bytes);
 
     // What could not be found or recognised and what the disc changes, one line each ("the static physics block: not found
     // on this disc; GT3's values", "the rubber band: not a known release's code; PAL's rules", "the static physics block:

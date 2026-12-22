@@ -267,7 +267,12 @@ void RaceScreen::on_event(App& app, const SDL_Event& e) {
         if (stage_ == Stage::Drive) editor_->event(e, editor_scene());
         return;
     }
-    if (stage_ == Stage::Drive) camera_.handle_event(e);
+    if (stage_ == Stage::Drive) {
+        if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_UP)
+            camera_.mouse_button(e.type == SDL_EVENT_MOUSE_BUTTON_DOWN);
+        else if (e.type == SDL_EVENT_MOUSE_MOTION) camera_.mouse_move(e.motion.xrel, e.motion.yrel);
+        else if (e.type == SDL_EVENT_MOUSE_WHEEL) camera_.mouse_wheel(e.wheel.y);
+    }
     if (stage_ == Stage::Select) xr_list_.event(e);
     if (quick_ || paused_) menu_pointer_.event(e); // (none while driving)
     else menu_pointer_.clear();

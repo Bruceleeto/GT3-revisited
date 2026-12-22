@@ -13,7 +13,12 @@
 #else
 #include <arpa/inet.h>
 #include <fcntl.h>
+#if !defined(_arch_dreamcast) // (KOS has no getifaddrs: no local addresses listed)
 #include <ifaddrs.h>
+#endif
+#ifndef INADDR_LOOPBACK
+#define INADDR_LOOPBACK 0x7f000001u
+#endif
 #include <netdb.h>
 #include <netinet/in.h>
 #include <sys/select.h>
@@ -116,7 +121,7 @@ bool lookup_address(const std::string& text, u16 default_port, int flags, Addres
     addrinfo* res = nullptr;
     int rc = getaddrinfo(host.c_str(), port.c_str(), &hints, &res);
     if (rc != 0 || !res) {
-        if (error) *error = "cannot resolve " + text + ": " + gai_strerror(rc);
+        if (error) *error = "cannot resolve " + text + ": " + std::to_string(rc);
         return false;
     }
     // Prefer IPv4 (home routers forward it; v6 firewalls usually drop unsolicited packets).
@@ -318,7 +323,8 @@ bool UdpSocket::wait_readable(int timeout_ms) const {
 
 std::vector<std::string> local_addresses() {
     std::vector<std::string> out;
-#if !defined(_WIN32)
+#if defined(_arch_dreamcast)
+#elif !defined(_WIN32)
     ifaddrs* list = nullptr;
     if (getifaddrs(&list) != 0) return out;
     for (ifaddrs* i = list; i; i = i->ifa_next) {

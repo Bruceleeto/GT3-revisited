@@ -175,7 +175,7 @@ HoodCameraProfile make_hood_camera_profile(const scene::Model& body, float wheel
         const render::Mat4 at = render::Mat4::from(m.transform);
         for (const scene::Primitive& p : m.primitives) {
             if (skip_primitive(p)) continue;
-            const size_t end = std::min(m.indices.size(), size_t(p.first_index) + p.index_count);
+            const size_t end = std::min<size_t>(m.indices.size(), size_t(p.first_index) + p.index_count);
             for (size_t i = p.first_index; i + 2 < end; i += 3) {
                 render::Vec3 v[3];
                 bool ok = true;

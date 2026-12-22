@@ -23,6 +23,8 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#elif defined(_arch_dreamcast)
+#include <unistd.h>
 #else
 #include <dlfcn.h>
 #include <unistd.h>
@@ -151,7 +153,7 @@ void on_abort(int) {
     dump_flight_once();
 }
 
-#else
+#elif !defined(_arch_dreamcast) // (KOS reports its own exceptions)
 
 // --- POSIX signals -------------------------------------------------------------------
 // Only async-signal-safe work: fixed buffers, no allocation, no stdio (dladdr and
@@ -260,7 +262,7 @@ void install_crash_handlers() {
     SetThreadStackGuarantee(&guarantee);
     g_old_filter = SetUnhandledExceptionFilter(on_exception);
     std::signal(SIGABRT, on_abort);
-#else
+#elif !defined(_arch_dreamcast)
     stack_t ss{};
     ss.ss_sp = g_alt_stack;
     ss.ss_size = sizeof(g_alt_stack);

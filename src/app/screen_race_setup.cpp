@@ -1048,6 +1048,7 @@ void RaceScreen::load_player_engines(App& app, bool force) {
 // The player's car as drawn: `model` in its paint (preset_.paint), with GT mode's bought wheel or a mod car's own body and
 // rim.
 void RaceScreen::build_player_visual(App& app, const std::string& model, ByteSpan car_file) {
+    player_model_ = model;
     // GT mode: the garage car's bought wheels.
     std::shared_ptr<const Bytes> wheel_file;
     std::string wheel_label;

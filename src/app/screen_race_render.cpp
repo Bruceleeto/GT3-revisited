@@ -8,6 +8,7 @@
 #include <limits>
 #include "base/frame_clock.h"
 #include "platform/render_scale.h"
+#include "platform/race_view.h"
 #include "race/car_icon_camera.h"
 
 namespace gt3r::race_screen {
@@ -926,6 +927,50 @@ void RaceScreen::add_screen_passes(render::DrawOptions& o, const SDL_FRect& rect
     }
 }
 
+// GT3R_SHOT_STEP with --shot: the frame's camera and cars beside the shot (<shot>.txt), for the Dreamcast to draw the same
+// scene (tools/compare_frames.sh, src/platform/dc/main_dc.cpp):
+//   course <label> / eye x y z / view r0 r1 r2 u0 u1 u2 b0 b1 b2 (the view's rows, +z behind) / fovy <radians> <aspect x kPixelAspect>
+//   car <model> x y z qw qx qy qz, the player's first
+void RaceScreen::write_shot_scene(App& app, float aspect, bool own_car, int hidden) {
+    static const int step = [] {
+        const char* f = SDL_getenv("GT3R_SHOT_STEP");
+        return f && *f ? std::atoi(f) : -1;
+    }();
+    if (step < 0 || app.shot_path().empty() || app.race_steps() < step) return;
+    std::FILE* out = std::fopen((app.shot_path() + ".txt").c_str(), "w");
+    if (!out) return;
+    const platform::RaceView v = race_view({0, 0, 640 * aspect / (640.0f / 480.0f), 480}, own_car, hidden);
+    std::fprintf(out, "course %s\neye %.9g %.9g %.9g\nview", v.course.c_str(), v.eye[0], v.eye[1], v.eye[2]);
+    for (float x : v.view) std::fprintf(out, " %.9g", x);
+    std::fprintf(out, "\nfovy %.9g %.9g\n", v.fovy, v.aspect);
+    for (const platform::RaceViewCar& c : v.cars)
+        std::fprintf(out, "car %s %.9g %.9g %.9g %.9g %.9g %.9g %.9g\n", c.model.c_str(), c.pos[0], c.pos[1], c.pos[2],
+                     c.quat[0], c.quat[1], c.quat[2], c.quat[3]);
+    std::fclose(out);
+}
+
+// The frame's 3D as a scene (platform/race_view.h): the course, the camera, the cars but the hidden one.
+platform::RaceView RaceScreen::race_view(const SDL_FRect& rect, bool own_car, int hidden) const {
+    platform::RaceView v;
+    v.course = course_label_for_dirt_;
+    const render::Vec3 e = camera_.eye();
+    const render::Mat4 m = camera_.view();
+    v.eye[0] = e.x, v.eye[1] = e.y, v.eye[2] = e.z;
+    for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 3; ++c) v.view[r * 3 + c] = m.at(r, c);
+    v.fovy = camera_.fovy(), v.aspect = rect.w / rect.h * CameraRig::kPixelAspect;
+    v.rect[0] = rect.x, v.rect[1] = rect.y, v.rect[2] = rect.w, v.rect[3] = rect.h;
+    auto car = [&](const std::string& model, const sim::VehicleState& s) {
+        const sim::Quat& q = s.orientation;
+        v.cars.push_back({model, {s.position.x, s.position.y, s.position.z}, {q.w, q.x, q.y, q.z}});
+    };
+    if (own_car) car(player_model_, render_state_);
+    const RaceField* f = exact_field();
+    for (int i = 0; f && i < f->opponents(); ++i)
+        if (i != hidden) car(f->opponent_model(i), opponent_view_state(i));
+    return v;
+}
+
 void RaceScreen::render_drive(App& app, Ui& ui) {
     app.note_race_scale();
     // A replay's seek in flight: the picture before it held (frozen at the first frame drawn while it runs) until it lands.
@@ -983,7 +1028,7 @@ void RaceScreen::render_drive(App& app, Ui& ui) {
         }
         return;
     }
-    if (!view_) view_ = std::make_unique<render::View3D>(*app.gpu()), view_->capture_from_env();
+    if (!view_ && app.gpu()) view_ = std::make_unique<render::View3D>(*app.gpu()), view_->capture_from_env();
     render::DrawOptions o = draw_options();
     // (2P replays: REPLAY OPTIONS SCREEN single shows player 1's view only.)
     bool split = two_player_ && field_ && field_->has_second() && !(replaying_ && !replay_settings_.split);
@@ -1056,6 +1101,9 @@ void RaceScreen::render_drive(App& app, Ui& ui) {
     }
     frame_rect_ = rect;
     Uint64 t0 = SDL_GetPerformanceCounter();
+    if (!app.gpu()) { // no SDL_GPU (the Dreamcast): the scene to the platform's own 3D, under the HUD
+        if (platform::draw_race_view) platform::draw_race_view(race_view(rect));
+    } else {
 #if GT3R_XR
     if (vr_stereo(app, split)) { // both eyes; the HUD and menus below go onto the panel in front
         if (update_env_cube()) o.env_cube = view_->env_cube(), o.env_gt3_lookup = env_gt3_scene_;
@@ -1118,6 +1166,7 @@ void RaceScreen::render_drive(App& app, Ui& ui) {
     const WheelView wv{camera_.view(), camera_.projection(rect.w / rect.h), eye, !split && spin_blur_on(), wheel_env_,
                        split ? rect.h / H : 1.0f};
     wheel_view_ = &wv;
+    if (!split) write_shot_scene(app, rect.w / rect.h, own_car, hidden);
     spark_pass_ = !split, spark_view_ = camera_.view(); // (the split-screen halves draw none)
     decide_passes(app, !split && !photo_add && !ss && !export_);
     collect_items(eye, cam_right(camera_), own_car, true,
@@ -1208,6 +1257,7 @@ void RaceScreen::render_drive(App& app, Ui& ui) {
     }
     } // (the flat views)
     if (preset_.gpusync) SDL_WaitForGPUIdle(app.gpu()->device()); // measure: CPU + GPU time of the 3D pass
+    } // (SDL_GPU)
     double draw_ms = double(SDL_GetPerformanceCounter() - t0) * 1000.0 / double(SDL_GetPerformanceFrequency());
     if (!paused_ && frame_ms_ > 0) perf_.add(frame_ms_, draw_ms);
     log_perf(false);

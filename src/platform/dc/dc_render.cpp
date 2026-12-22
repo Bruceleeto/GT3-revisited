@@ -7,6 +7,7 @@
 #include "dcm.h"
 
 #include <dc/pvr.h>
+#include <dc/video.h>
 
 #include <cmath>
 #include <cstdio>
@@ -17,6 +18,7 @@
 namespace {
 
 constexpr float kNear = 0.2f;
+constexpr float kCourseDepth = 256.0f; // depth_scale of everything but the sky
 constexpr float kFar = 4000.0f; // metres: scenery groups wholly beyond are skipped
 
 enum { OP, PT, TR, ADD, KINDS }; // the headers a texture may need
@@ -25,7 +27,7 @@ struct Tex {
     pvr_ptr_t vram; // null: not in VRAM, its tint stands in
     uint32_t tint;
     uint32_t kb;
-    pvr_poly_hdr_t hdr[KINDS];
+    pvr_poly_hdr_t hdr[KINDS][2]; // [kind][culled]
 };
 
 struct Set {
@@ -36,9 +38,9 @@ struct Set {
     uint8_t* lists; // per group: bit k, it has strips for list k (OP, PT, TR)
 };
 
-pvr_poly_hdr_t untextured[KINDS];
+pvr_poly_hdr_t untextured[KINDS][2];
 
-void compile(pvr_poly_hdr_t& h, int kind, int fmt, int w, int h_, pvr_ptr_t at, int clamp, bool mips = false) {
+void compile(pvr_poly_hdr_t& h, int kind, bool cull, int fmt, int w, int h_, pvr_ptr_t at, int clamp, bool mips = false) {
     pvr_poly_cxt_t cxt;
     const pvr_list_t list = kind == OP ? PVR_LIST_OP_POLY : kind == PT ? PVR_LIST_PT_POLY : PVR_LIST_TR_POLY;
     if (at) {
@@ -47,7 +49,9 @@ void compile(pvr_poly_hdr_t& h, int kind, int fmt, int w, int h_, pvr_ptr_t at, 
         if (mips) cxt.txr.mipmap = true, cxt.txr.mipmap_bias = PVR_MIPBIAS_NORMAL;
     } else
         pvr_poly_cxt_col(&cxt, list);
-    cxt.gen.culling = PVR_CULLING_NONE;
+    // the PC's front faces are counter-clockwise with y up: clockwise on the screen, y down
+    cxt.gen.culling = PVR_CULLING_NONE; // (culling later)
+    (void)cull;
     if (kind == TR || kind == ADD) {
         cxt.blend.src = PVR_BLEND_SRCALPHA;
         cxt.blend.dst = kind == ADD ? PVR_BLEND_ONE : PVR_BLEND_INVSRCALPHA;
@@ -64,6 +68,11 @@ struct dc_course {
     Set set[DCM_SETS];
 };
 
+extern "C" void dc_render_setup(void) {
+    for (int k = 0; k < KINDS; ++k)
+        for (int cull = 0; cull < 2; ++cull) compile(untextured[k][cull], k, cull, 0, 0, 0, nullptr, 0);
+}
+
 extern "C" int dc_render_init(void) {
     pvr_init_params_t params{};
     params.opb_sizes[0] = PVR_BINSIZE_32; // opaque
@@ -73,7 +82,7 @@ extern "C" int dc_render_init(void) {
     params.opb_overflow_count = 3;
     if (pvr_init(&params)) return 1;
     pvr_set_bg_color(0.45f, 0.6f, 0.8f);
-    for (int k = 0; k < KINDS; ++k) compile(untextured[k], k, 0, 0, 0, nullptr, 0);
+    dc_render_setup();
     return 0;
 }
 
@@ -128,11 +137,13 @@ extern "C" dc_course* dc_course_load(const char* path) {
         // the size and format from the .dt (its fDtSetTAParameters); a codebook under 256 entries starts the texture early
         uintptr_t addr = uintptr_t(x.vram);
         if (vq) addr = addr - 2048 + (size_t(dt[10]) + 1) * 8;
-        for (int k = 0; k < KINDS; ++k) {
-            compile(x.hdr[k], k, PVR_TXRFMT_RGB565 | PVR_TXRFMT_TWIDDLED, t.w, t.h, x.vram, t.clamp, mips);
-            x.hdr[k].mode2 = (x.hdr[k].mode2 & ~0x3Fu) | (word & 0x3Fu);
-            x.hdr[k].mode3 = (word & 0xFC000000u) | (0x1ffffffu & uint32_t(addr >> 3));
-        }
+        for (int k = 0; k < KINDS; ++k)
+            for (int cull = 0; cull < 2; ++cull) {
+                pvr_poly_hdr_t& h = x.hdr[k][cull];
+                compile(h, k, cull, PVR_TXRFMT_RGB565 | PVR_TXRFMT_TWIDDLED, t.w, t.h, x.vram, t.clamp, mips);
+                h.mode2 = (h.mode2 & ~0x3Fu) | (word & 0x3Fu);
+                h.mode3 = (word & 0xFC000000u) | (0x1ffffffu & uint32_t(addr >> 3));
+            }
     }
     std::free(dt);
     dt = nullptr;
@@ -170,7 +181,7 @@ struct Cv {
     uint32_t oc; // outcodes: 1 left, 2 right, 4 top, 8 bottom, 16 near, 32 past the guard band
 };
 
-float depth_scale, focal;
+float depth_scale, focal, cx = 320, cy = 240;
 dc_stats* st;
 const pvr_poly_hdr_t* last_hdr;
 
@@ -194,8 +205,8 @@ void emit(const Cv& c, bool eol) {
     pvr_vertex_t& o = batch[nbatch++];
     const float iz = 1.0f / c.z;
     o.flags = eol ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX;
-    o.x = 320.0f + focal * c.x * iz;
-    o.y = 240.0f - focal * c.y * iz;
+    o.x = cx + focal * c.x * iz;
+    o.y = cy - focal * c.y * iz;
     o.z = iz * depth_scale;
     o.u = c.u;
     o.v = c.v;
@@ -212,7 +223,9 @@ Cv lerp(const Cv& a, const Cv& b) {
 }
 
 // A triangle clipped against the near plane, as a 3 or 4 vertex strip.
-void triangle(const Cv* in) {
+// `odd`: a strip's odd triangle, wound the other way.
+void triangle(const Cv* strip, bool odd) {
+    const Cv in[3] = {strip[odd], strip[!odd], strip[2]};
     Cv poly[4];
     int n = 0;
     for (int i = 0; i < 3; ++i) {
@@ -290,7 +303,8 @@ void draw_set(const dc_course* c, const Set& d, const float m[12], int list, boo
                     sv[j].argb = (a & 0xff000000u) | ((a >> 16 & 255) * (b >> 16 & 255) / 255) << 16 |
                                  ((a >> 8 & 255) * (b >> 8 & 255) / 255) << 8 | (a & 255) * (b & 255) / 255;
                 }
-            header(t && t->vram ? &t->hdr[kind] : &untextured[kind]);
+            const bool cull = s.flags & DCM_STRIP_CULL;
+            header(t && t->vram ? &t->hdr[kind][cull] : &untextured[kind][cull]);
             for (int j = 0; j + 2 < n;) {
                 const uint32_t and3 = sv[j].oc & sv[j + 1].oc & sv[j + 2].oc, or3 = sv[j].oc | sv[j + 1].oc | sv[j + 2].oc;
                 if (and3 & 15) {
@@ -298,7 +312,7 @@ void draw_set(const dc_course* c, const Set& d, const float m[12], int list, boo
                     continue;
                 }
                 if (or3 & 48) {
-                    triangle(&sv[j]);
+                    triangle(&sv[j], j & 1);
                     ++j;
                     continue;
                 }
@@ -308,7 +322,8 @@ void draw_set(const dc_course* c, const Set& d, const float m[12], int list, boo
                     ++k;
                 const int count = k - j + 3;
                 st->strips++;
-                // (a run that starts on an odd triangle of the strip keeps its winding: culling is off)
+                // a run that starts on an odd triangle of the strip: its first vertex twice, to keep the winding
+                if (j & 1) emit(sv[j], false);
                 for (int i = 0; i < count; ++i) emit(sv[j + i], i == count - 1);
                 j = k + 1;
             }
@@ -319,11 +334,14 @@ void draw_set(const dc_course* c, const Set& d, const float m[12], int list, boo
 
 } // namespace
 
-extern "C" void dc_render_frame(const dc_course* c, const dc_placed* models, int n, const dc_cam* cam, dc_stats* stats) {
+extern "C" void dc_render_list(const dc_course* c, const dc_placed* models, int n, const dc_cam* cam, int pvr_list,
+                               dc_stats* stats) {
     static dc_stats dummy;
     st = stats ? stats : &dummy;
-    std::memset(st, 0, sizeof *st);
+    const int list = pvr_list == PVR_LIST_OP_POLY ? OP : pvr_list == PVR_LIST_PT_POLY ? PT : TR;
+    if (list == OP) std::memset(st, 0, sizeof *st);
     focal = cam->focal;
+    cx = cam->cx > 0 ? cam->cx : 320.0f, cy = cam->cy > 0 ? cam->cy : 240.0f;
     // world -> camera rows; the sky is centred on the eye
     float cam_m[12], sky_m[12];
     for (int k = 0; k < 3; ++k) {
@@ -332,20 +350,18 @@ extern "C" void dc_render_frame(const dc_course* c, const dc_placed* models, int
         cam_m[k * 4 + 3] = -(a[0] * cam->eye[0] + a[1] * cam->eye[1] + a[2] * cam->eye[2]);
         sky_m[k * 4 + 3] = 0;
     }
-    for (int i = 0; c && i < c->ntex; ++i) {
+    for (int i = 0; list == OP && c && i < c->ntex; ++i) {
         if (c->tex[i].vram) st->tex_kb += c->tex[i].kb;
         else st->tex_missing++;
     }
-    pvr_wait_ready();
-    pvr_scene_begin();
-    for (int list : {OP, PT, TR}) {
-        pvr_list_begin(list == OP ? PVR_LIST_OP_POLY : list == PT ? PVR_LIST_PT_POLY : PVR_LIST_TR_POLY);
+    {
         last_hdr = nullptr;
         if (c) {
-            // the sky behind everything (its depth scaled down past the rest), then the backdrop and the scenery
-            depth_scale = 1e-3f;
-            draw_set(c, c->set[DCM_SKY], sky_m, list, false);
+            // the sky dome (100 m) behind everything, then the rest with its depth scaled up past it (Moon Engine's
+            // COURSE_DEPTH)
             depth_scale = 1.0f;
+            draw_set(c, c->set[DCM_SKY], sky_m, list, false);
+            depth_scale = kCourseDepth;
             draw_set(c, c->set[DCM_FAR], cam_m, list, false);
             draw_set(c, c->set[DCM_WORLD], cam_m, list, true);
         }
@@ -363,9 +379,48 @@ extern "C" void dc_render_frame(const dc_course* c, const dc_placed* models, int
             draw_set(p.model, p.model->set[DCM_WORLD], m, list, true);
         }
         flush();
+    }
+}
+
+extern "C" void dc_render_frame(const dc_course* c, const dc_placed* models, int n, const dc_cam* cam, dc_stats* stats) {
+    pvr_wait_ready();
+    pvr_scene_begin();
+    for (int list : {PVR_LIST_OP_POLY, PVR_LIST_PT_POLY, PVR_LIST_TR_POLY}) {
+        pvr_list_begin(pvr_list_t(list));
+        dc_render_list(c, models, n, cam, list, stats);
         pvr_list_finish();
     }
     pvr_scene_finish();
+}
+
+extern "C" int dc_render_shot(const char* path) {
+    // the PVR done with the frame, the display on it; then the buffer it scans (FB_R_SOF1), RGB565
+    pvr_wait_ready();
+    vid_waitvbl();
+    vid_waitvbl();
+    const uint32_t sof = *reinterpret_cast<volatile uint32_t*>(0xa05f8050) & 0x00fffffc;
+    const uint16_t* fb = reinterpret_cast<const uint16_t*>(0xa5000000u | sof);
+    const int w = vid_mode->width, h = vid_mode->height;
+    FILE* f = std::fopen(path, "wb");
+    uint8_t* rgb = static_cast<uint8_t*>(std::malloc(size_t(w) * 3));
+    if (!f || !rgb) {
+        if (f) std::fclose(f);
+        std::free(rgb);
+        return 1;
+    }
+    std::fprintf(f, "P6\n%d %d\n255\n", w, h);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            const uint16_t p = fb[y * w + x];
+            rgb[x * 3] = uint8_t((p >> 11) << 3 | (p >> 13));
+            rgb[x * 3 + 1] = uint8_t((p >> 5 & 63) << 2 | (p >> 9 & 3));
+            rgb[x * 3 + 2] = uint8_t((p & 31) << 3 | (p >> 2 & 7));
+        }
+        std::fwrite(rgb, 3, size_t(w), f);
+    }
+    std::fclose(f);
+    std::free(rgb);
+    return 0;
 }
 
 extern "C" void dc_chase_cam(const float pos[3], const float rot[9], dc_cam* cam) {
@@ -389,4 +444,5 @@ extern "C" void dc_chase_cam(const float pos[3], const float rot[9], dc_cam* cam
     cam->u[1] = cam->r[2] * cam->f[0] - cam->r[0] * cam->f[2];
     cam->u[2] = cam->r[0] * cam->f[1] - cam->r[1] * cam->f[0];
     cam->focal = 240.0f / std::tan(22.5f * 3.14159265f / 180.0f); // 45 degrees vertical
+    cam->cx = cam->cy = 0;
 }

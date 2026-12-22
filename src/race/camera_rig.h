@@ -14,8 +14,6 @@
 #include "render/math3d.h"
 #include "sim/sim_types.h"
 
-#include <SDL3/SDL_events.h>
-
 #include <cmath>
 #include <optional>
 #include <string>
@@ -156,7 +154,11 @@ public:
     };
     Pose pose() const { return {eye_, view_, fovy_}; }
     void set_pose(const Pose& p) { eye_ = p.eye, view_ = p.view, fovy_ = p.fovy; }
-    bool handle_event(const SDL_Event& e);
+    // The orbit view's mouse (the PC's race screen hands its events on): a button down or up, a move while held (pixels),
+    // the wheel. True when the orbit view took it.
+    bool mouse_button(bool down);
+    bool mouse_move(float dx, float dy);
+    bool mouse_wheel(float dy);
 
     render::Vec3 eye() const { return eye_; }
     render::Mat4 view() const { return view_; }

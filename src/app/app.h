@@ -278,6 +278,10 @@ public:
     const Ui& ui() const { return *ui_; }
     // Frames drawn so far (counted after each one).
     int frame() const { return frame_; }
+    // The race's steps so far (the race screen counts them): GT3R_SHOT_STEP shoots by them.
+    void count_race_step() { ++race_steps_; }
+    int race_steps() const { return race_steps_; }
+    const std::string& shot_path() const { return auto_shot_path_; } // --shot's file, empty without it
     // Shared SDL_GPU device for 3D views; nullptr when running 2D-only.
     render::GpuContext* gpu() { return gpu_.get(); }
 #if GT3R_XR
@@ -460,6 +464,7 @@ private:
     bool profile_report_on_exit_ = false; // GT3R_PROFILE=1: log the frame profiler's report on shutdown
     std::unique_ptr<BenchmarkSession> benchmark_; // --benchmark: deterministic replay measurement
     int frame_ = 0;
+    int race_steps_ = 0;
     // 3D resolution: [video] render_scale (or --render-scale) and the dynamic scale under it.
     float configured_scale_ = 1;
     bool scale_auto_ = true; // [video] render_scale = auto (no --render-scale)

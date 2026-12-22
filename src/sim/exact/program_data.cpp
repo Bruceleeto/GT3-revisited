@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <type_traits>
 #include <stdexcept>
 #include <string>
 
@@ -893,6 +894,65 @@ ProgramData ProgramData::load(ByteSpan program, u32 load_address, u32 entry_poin
 
 ProgramData ProgramData::load(const CoreImage& core) {
     return load(ByteSpan(core.program.data(), core.program.size()), core.load_address, core.entry_point);
+}
+
+namespace {
+constexpr u32 kSavedMagic = 0x31504447; // "GDP1"
+} // namespace
+
+Bytes ProgramData::save() const {
+    Bytes out;
+    auto put = [&](const auto& v) {
+        static_assert(std::is_trivially_copyable_v<std::decay_t<decltype(v)>>);
+        const u8* p = reinterpret_cast<const u8*>(&v);
+        out.insert(out.end(), p, p + sizeof v);
+    };
+    put(kSavedMagic), put(u32(sizeof(ProgramData))), put(program_), put(known_), put(behaviour_), put(own_), put(rules_);
+    put(tiers_), put(releases_), put(matched_), put(changed_), put(sites_), put(recognised_), put(rule_at_);
+    for (const Range& r : ranges_) {
+        put(r.where), put(u32(r.bytes.size()));
+        out.insert(out.end(), r.bytes.begin(), r.bytes.end());
+    }
+    put(u32(issues_.size()));
+    for (const std::string& s : issues_) {
+        put(u32(s.size()));
+        out.insert(out.end(), s.begin(), s.end());
+    }
+    return out;
+}
+
+std::optional<ProgramData> ProgramData::restore(ByteSpan in) {
+    ProgramData d;
+    size_t at = 0;
+    bool ok = true;
+    auto get = [&](auto& v) {
+        if (at + sizeof v > in.size()) return void(ok = false);
+        std::memcpy(&v, in.data() + at, sizeof v);
+        at += sizeof v;
+    };
+    u32 magic = 0, size = 0;
+    get(magic), get(size);
+    if (!ok || magic != kSavedMagic || size != sizeof(ProgramData)) return std::nullopt;
+    get(d.program_), get(d.known_), get(d.behaviour_), get(d.own_), get(d.rules_);
+    get(d.tiers_), get(d.releases_), get(d.matched_), get(d.changed_), get(d.sites_), get(d.recognised_), get(d.rule_at_);
+    for (Range& r : d.ranges_) {
+        u32 n = 0;
+        get(r.where), get(n);
+        if (!ok || at + n > in.size()) return std::nullopt;
+        r.bytes.assign(in.begin() + at, in.begin() + at + n);
+        at += n;
+    }
+    u32 n = 0;
+    get(n);
+    for (u32 k = 0; ok && k < n; ++k) {
+        u32 len = 0;
+        get(len);
+        if (!ok || at + len > in.size()) return std::nullopt;
+        d.issues_.emplace_back(reinterpret_cast<const char*>(in.data() + at), len);
+        at += len;
+    }
+    if (!ok || at != in.size()) return std::nullopt;
+    return d;
 }
 
 ProgramData ProgramData::synthetic(Program p) {

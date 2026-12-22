@@ -5,6 +5,8 @@
 #include "base/sha256.h"
 #include "disc/core_image.h"
 
+#include <sys/stat.h>
+
 #include <algorithm>
 #include <cstdio>
 
@@ -64,6 +66,20 @@ std::string incomplete_image(u64 file_bytes, u64 volume_bytes) {
 
 std::unique_ptr<Disc> Disc::open(const std::string& path) {
     std::unique_ptr<Disc> disc(new Disc());
+    // A folder make assets wrote (pc/: vol/index.txt, root/CORE.GT3): the Dreamcast's /pc. No image: its files alone.
+    struct stat st;
+    if (stat((path + "/vol/index.txt").c_str(), &st) == 0) {
+        disc->volume_ = Volume::open_folder(path);
+        DiscInfo& info = disc->info_;
+        info.serial = disc->volume_->serial();
+        info.key = disc->volume_->disc_key();
+        info.data = disc->volume_->region_data();
+        info.region = info.data.region;
+        info.verified = true;
+        info.description = "Gran Turismo 3 (make assets)";
+        LOG_INFO("Opened %s (%s, %s data, key %s)", path.c_str(), info.serial.c_str(), region_name(info.region), info.key.c_str());
+        return disc;
+    }
     auto file = File::open(path);
     if (!file) throw FormatError("Could not open file: " + path);
     disc->file_ = std::move(file);
@@ -177,12 +193,14 @@ std::unique_ptr<Disc> Disc::open(const std::string& path) {
 }
 
 Bytes Disc::read_core_gt3() {
+    if (!iso_) return volume_->read_program().value_or(Bytes{});
     auto core = find_file("CORE.GT3");
     if (!core) throw FormatError("CORE.GT3 missing");
     return core->first->read(core->second);
 }
 
 std::vector<Iso9660*> Disc::file_systems() const {
+    if (!iso_) return {};
     std::vector<Iso9660*> v{iso_.get()};
     for (const auto& l : layers_) v.push_back(l.get());
     return v;

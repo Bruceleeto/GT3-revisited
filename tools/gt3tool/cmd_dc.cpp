@@ -17,6 +17,8 @@
 #include "game/data/car_database.h"
 #include "formats/png_writer.h"
 #include "platform/dc/dcm.h"
+#include "disc/core_image.h"
+#include "sim/exact/program_data.h"
 #include "vfs/vfs.h"
 
 #include <algorithm>
@@ -198,7 +200,7 @@ void add_set(Out& out, int set, const scene::Model& m) {
                 for (size_t at = 0; at < strip.size();) { // (at most 65535 vertices a strip: split with 2 overlapping)
                     const size_t n = std::min<size_t>(strip.size() - at, 0xFFFF);
                     dcm_strip d{};
-                    d.len = u16(n), d.tex = s16(tex), d.flags = strip_flags(p);
+                    d.len = u16(n), d.tex = s16(tex), d.flags = u8(strip_flags(p) | (p.flags & scene::kDoubleSided ? 0 : DCM_STRIP_CULL));
                     s.strips.push_back(d);
                     for (size_t k = 0; k < n; ++k) s.verts.push_back(vert(strip[at + k], p));
                     if (at + n == strip.size()) break;
@@ -208,12 +210,13 @@ void add_set(Out& out, int set, const scene::Model& m) {
             };
             for (u32 k = 0; k + 2 < p.index_count; k += 3) {
                 const u32* t = &mesh.indices[p.first_index + k];
-                if (strip.size() >= 3) { // the triangle on the strip's last edge: one vertex more
+                if (strip.size() >= 3) { // the triangle on the strip's last edge, its winding kept: one vertex more
                     const u32 a = strip[strip.size() - 2], b = strip.back();
+                    const bool odd = (strip.size() - 2) & 1; // (a strip's odd triangles are wound the other way)
                     int other = -1;
                     for (int j = 0; j < 3 && other < 0; ++j) {
                         const u32 x = t[(j + 1) % 3], y = t[(j + 2) % 3];
-                        if ((same(x, a) && same(y, b)) || (same(x, b) && same(y, a))) other = j;
+                        if (odd ? same(x, b) && same(y, a) : same(x, a) && same(y, b)) other = j;
                     }
                     if (other >= 0) {
                         strip.push_back(t[other]);
@@ -336,8 +339,18 @@ int cmd_dc_cars(Disc& disc, const Args& a) {
     return failed ? 1 : 0;
 }
 
+int cmd_dc_program(Disc& disc, const Args& a) {
+    const std::optional<Bytes> core = disc.volume().read_program();
+    if (!core) return std::fprintf(stderr, "no CORE.GT3\n"), 1;
+    const Bytes out = sim::exact::ProgramData::load(CoreImage::decode(*core)).save();
+    std::printf("%s: %zu bytes\n", a[0].c_str(), out.size());
+    return save(a[0], out) ? 0 : 1;
+}
+
 } // namespace
 
+GT3TOOL_COMMAND(dc_program, "dc-program", "<out.bin>", "CORE.GT3's tables as found, for the Dreamcast (ProgramData::save)", 1,
+                cmd_dc_program);
 GT3TOOL_COMMAND(dc_cars, "dc-cars", "<outdir> [model...]", "cars converted for the Dreamcast (platform/dc/dcm.h)", 1, cmd_dc_cars);
 GT3TOOL_COMMAND(dc_course, "dc-course", "<label> <out.dcm>", "a course converted for the Dreamcast (platform/dc/dcm.h)", 2,
                 cmd_dc_course);

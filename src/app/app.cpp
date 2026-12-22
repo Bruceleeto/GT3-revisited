@@ -1229,7 +1229,15 @@ SDL_AppResult App::iterate() {
         return f && *f == '1';
     }();
     if (gamma_frame_ && shot_gamma) gamma_pass_->end(gamma_), gamma_frame_ = false;
-    if (!auto_shot_path_.empty() && frame_ >= shot_frame && frame_ < shot_frame + shot_count) {
+    // GT3R_SHOT_STEP=<n>: the frame drawn once the race has taken n steps, in place of a frame count (the Dreamcast's
+    // frames to compare with: tools/compare_frames.sh).
+    static const int shot_step = [] {
+        const char* f = SDL_getenv("GT3R_SHOT_STEP");
+        return f && *f ? std::atoi(f) : -1;
+    }();
+    if (shot_step >= 0 && !auto_shot_path_.empty()) {
+        if (race_steps_ >= shot_step) save_screenshot(auto_shot_path_), quit_ = true;
+    } else if (!auto_shot_path_.empty() && frame_ >= shot_frame && frame_ < shot_frame + shot_count) {
         std::string path = auto_shot_path_;
         if (shot_count > 1) {
             size_t dot = path.rfind('.');

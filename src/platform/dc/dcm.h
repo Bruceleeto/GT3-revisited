@@ -41,6 +41,7 @@ typedef struct {
 #define DCM_STRIP_BLEND 1u      // blended (TR list)
 #define DCM_STRIP_ALPHA_TEST 2u // cut out (PT list)
 #define DCM_STRIP_ADDITIVE 4u   // with DCM_STRIP_BLEND: added
+#define DCM_STRIP_CULL 8u       // single-sided: back faces culled (the strip's first triangle counter-clockwise)
 typedef struct {
     uint16_t len;  // vertices, >= 3
     int16_t tex;   // texture index, -1 none

@@ -6,6 +6,7 @@
 // are in screen_race.h and screen_online.h.
 
 #include "app/app.h"
+#include "platform/race_view.h"
 #include "formats/model/build_cache.h"
 #include "app/camera_editor.h"
 #include "app/screen_gtmode.h"
@@ -1013,6 +1014,9 @@ private:
     bool build_exact_solo(App& app);
     void load_opponent_cars(App& app, const RaceField& f);
     void build_player_visual(App& app, const std::string& model, ByteSpan car_file);
+    std::string player_model_; // (the model build_player_visual built)
+    void write_shot_scene(App& app, float aspect, bool own_car, int hidden);
+    platform::RaceView race_view(const SDL_FRect& rect, bool own_car = true, int hidden = -1) const;
     void load_player_engines(App& app, bool force = false);
     // The rig's car: its bonnet-camera mounts (race/hood_camera.h) and its camera points (the
     // in-car eye, the chase point: CameraRig::set_car_mounts), from the car the camera is on:

@@ -942,7 +942,7 @@ void RtScene::release() {
 bool RtScene::ensure_storage_buf(SDL_GPUBuffer*& buf, uint32_t& cap, uint32_t needed_bytes) {
     SDL_GPUDevice* dev = ctx_.device();
     if (!dev) return false;
-    const uint32_t req = std::max(needed_bytes, 256u);
+    const uint32_t req = std::max<uint32_t>(needed_bytes, 256u);
     if (buf && cap >= req) return true;
     if (buf) SDL_ReleaseGPUBuffer(dev, buf);
     SDL_GPUBufferCreateInfo bi{};

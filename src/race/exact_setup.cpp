@@ -2,6 +2,7 @@
 
 #include "race/exact_setup.h"
 
+#include "base/file.h"
 #include "base/log.h"
 #include "disc/core_image.h"
 #include "formats/db/gt_db.h"
@@ -72,6 +73,20 @@ std::shared_future<Decoded> g_prepared;
 } // namespace
 
 void prepare_program_data(const Vfs& vfs) {
+    // A make assets folder: CORE.GT3's tables as found there (dc/program.bin), not searched for again (seconds on the
+    // Dreamcast).
+    if (const Volume* v = vfs.base(); v && !v->folder().empty())
+        if (std::optional<Bytes> saved = read_host_file(v->folder() + "../dc/program.bin"))
+            if (std::optional<ex::ProgramData> pd = ex::ProgramData::restore(*saved)) {
+                std::promise<Decoded> done;
+                Decoded d;
+                d.data = std::make_shared<const ex::ProgramData>(std::move(*pd));
+                done.set_value(std::move(d));
+                std::lock_guard<std::mutex> lock(g_mutex);
+                g_prepared_volume = v;
+                g_prepared = done.get_future().share();
+                return;
+            }
     std::optional<Bytes> core = vfs.read(Vfs::kProgramFile);
     if (!core || core->empty()) return; // exact_program_data says why
     std::shared_future<Decoded> work;

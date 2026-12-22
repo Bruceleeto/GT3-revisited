@@ -83,10 +83,10 @@ LDLIBS   := $(DEPS_LIBS) -lm -pthread
 ifeq ($(PLATFORM),dc)
   override CXX := kos-c++
   ARCH     :=
-  CPPFLAGS := -D_GLIBCXX_USE_C99_STDIO=1 -D_GLIBCXX_USE_C99_STDLIB=1 -DGT3R_BUILD_CONFIG='"$(CONFIG)"' \
-    -Isrc -I$(GEN) -isystem third_party/stb -isystem third_party/sh4zam/include
-  CXXFLAGS := -std=gnu++23 $(OPT) -ffunction-sections -fdata-sections -Wall -Wno-unused-parameter -Wno-format -Wno-sign-compare -MMD -MP
-  LDLIBS   := -Wl,--gc-sections -lz -lm
+  CPPFLAGS := -D_GLIBCXX_USE_C99_STDIO=1 -D_GLIBCXX_USE_C99_STDLIB=1 -DGT3R_BUILD_CONFIG='"$(CONFIG)"' -DGT3R_GLES=1 \
+    -Isrc -I$(GEN) -isystem build/dc/sdlinc -isystem third_party/khronos -isystem third_party/stb -isystem third_party/sh4zam/include
+  CXXFLAGS := -std=gnu++23 $(OPT) -fno-lto -ffunction-sections -fdata-sections -Wall -Wno-unused-parameter -Wno-format -Wno-sign-compare -MMD -MP
+  LDLIBS   := -fno-lto -Wl,--gc-sections -lz -lm
 endif
 
 # ---- sources -----------------------------------------------------------------
@@ -113,6 +113,10 @@ DC_LIB_SRC := $(filter-out src/base/log_file.cpp src/formats/ps_adpcm.cpp,$(sort
   src/race/exact_car.cpp src/race/exact_demo.cpp src/race/exact_field.cpp src/race/exact_setup.cpp \
   src/race/field.cpp src/race/interp.cpp src/race/net_race.cpp
 DC_SRC := $(sort $(wildcard src/platform/dc/*.cpp))
+# The game for the Dreamcast: the app and the whole engine, SDL3's headers (the host's) with the functions it uses
+# written on KOS (src/platform/dc/sdl_*.cpp). The race test (main_dc.cpp) stays for make dcsim.
+DC_GAME_SRC := $(filter-out src/platform/dcsim/% src/app/main.cpp,$(ENGINE) $(APP))
+DC_GAME_OWN := $(filter-out src/platform/dc/main_dc.cpp,$(DC_SRC)) src/app/main.cpp # (main: KOS asks after the archive)
 DC_ELF := $(BUILD)/gt3r.elf
 DC_LIB := $(BUILD)/libgt3r.a
 
@@ -142,7 +146,8 @@ TEST_OBJ   := $(call obj,$(TEST_SRC))
 TOOL_OBJ   := $(call obj,$(TOOL_SRC))
 DIFF_OBJ   := $(call obj,$(DIFF_SRC))
 DC_OBJ     := $(call obj,$(DC_SRC))
-DC_LIB_OBJ := $(call obj,$(DC_LIB_SRC) $(BUILD_INFO))
+DC_LIB_OBJ := $(call obj,$(DC_GAME_SRC) $(BUILD_INFO) $(FONTS_CPP) $(ICON_CPP))
+DC_OBJ     := $(call obj,$(DC_GAME_OWN))
 
 # ---- rules -------------------------------------------------------------------
 
@@ -155,10 +160,13 @@ endif
 
 # make dc: sources KOS's environment and builds PLATFORM=dc; the ELF is copied beside pc/ (read as
 # /pc through dcload).
-dc:
+dc: build/dc/sdlinc/SDL3
 	@. /opt/toolchains/dc/kos/environ.sh && $(MAKE) --no-print-directory PLATFORM=dc
-	@cp build/dc/gt3r.elf gt3r.elf
+	@/opt/toolchains/dc/sh-elf/bin/sh-elf-strip -o gt3r.elf build/dc/gt3r.elf # (the debug info stays in build/dc)
 	@echo "  gt3r.elf"
+
+build/dc/sdlinc/SDL3: # (SDL3's headers, the host's: the PC build needs them anyway)
+	@mkdir -p $(dir $@) && ln -sfn $$($(PKG) --variable=includedir sdl3)/SDL3 $@
 
 $(DC_LIB): $(DC_LIB_OBJ)
 	$(call say,AR,$@)
@@ -245,15 +253,16 @@ run: $(EXE)
 # the Dreamcast draws, converted (pc/dc/crs/<course>.dcm, pc/dc/car/<model>.dcm,
 # their textures cached in pc/dc/tex). Left on the disc:
 # movies (stream/) and music (bgm/), until something can use them.
-DC_COURSES ?= laguna
+# DC_COURSES=<label>... converts only those courses; every one by default.
 ASSET_DIRS := advertise cameras cars courses database demo font gadget gameconf \
   logger menu music race replay sound text tire wheel
 assets: $(TOOL)
-	@disc="$${DISC:-$$(ls disc/*.iso | head -n1)}"; set -e; \
+	@disc="$${DISC:-$$(ls disc/*.iso | head -n1)}"; set -e; mkdir -p pc/user; \
 	for d in $(ASSET_DIRS); do printf '  %-6s %s\n' VOL "$$d/"; ./$(TOOL) extract "$$disc" "$$d/" pc/vol >/dev/null 2>&1 || { echo "failed: $$d/"; exit 1; }; done; \
 	./$(TOOL) pc-index "$$disc" pc/vol/index.txt $(addsuffix /,$(ASSET_DIRS)) >/dev/null 2>&1 || { echo "failed: index"; exit 1; }; \
 	printf '  %-6s %s\n' ISO CORE.GT3; ./$(TOOL) iso-file "$$disc" CORE.GT3 pc/root/CORE.GT3 >/dev/null 2>&1 || { echo "failed: CORE.GT3"; exit 1; }; \
-	for c in $(DC_COURSES); do printf '  %-6s %s\n' DCM "$$c"; ./$(TOOL) dc-course "$$disc" $$c pc/dc/crs/$$c.dcm 2>&1 | tail -1; done; \
+	for c in $${DC_COURSES:-$$(ls pc/vol/courses/US)}; do printf '  %-6s %s\n' DCM "$$c"; ./$(TOOL) dc-course "$$disc" $$c pc/dc/crs/$$c.dcm 2>&1 | tail -1; done; \
+	printf '  %-6s %s\n' DC program.bin; ./$(TOOL) dc-program "$$disc" pc/dc/program.bin >/dev/null 2>&1 || { echo "failed: program.bin"; exit 1; }; \
 	printf '  %-6s %s\n' DCM cars; ./$(TOOL) dc-cars "$$disc" pc/dc/car 2>&1 | tail -1
 	@echo "left on the disc: stream/ (movies), bgm/ (music)"
 

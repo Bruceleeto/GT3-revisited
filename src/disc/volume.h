@@ -82,6 +82,8 @@ public:
     void set_identity(std::string key, std::string serial) { disc_key_ = std::move(key), serial_ = std::move(serial); }
     std::string disc_key() const { return disc_key_.empty() ? region_key(data_.region) : disc_key_; }
     const std::string& serial() const { return serial_; }
+    // open_folder's folder (`dir`/vol/), empty for a disc's volume.
+    const std::string& folder() const { return folder_; }
 
 private:
     void walk(ByteSpan toc, u32 node, const std::string& prefix, int depth, u8 part);

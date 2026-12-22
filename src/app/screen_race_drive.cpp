@@ -199,6 +199,7 @@ void RaceScreen::tick(App& app, const PadState& race_pad) {
     if (online_) online_before_step(dt);
     vehicle_->set_pad(live_pad);
     vehicle_->step(in, dt);
+    app.count_race_step();
     if (benchmark_ && replaying_) benchmark_->note_sim_ticks(1);
     if (!replaying_) recorder_.set_driver_kind(vehicle_->driver_kind());
     // The car read the race pad itself (its record keeps the frame, which a replay plays): the replay's inputs, for its HUD,
