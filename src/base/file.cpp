@@ -84,6 +84,7 @@ std::optional<s64> host_file_mtime(const std::string& path) {
 
 std::vector<HostDirEntry> host_dir_entries(const std::string& dir) {
     std::vector<HostDirEntry> out;
+    if (!host_is_directory(dir)) return out; // (asked to open one that is not there, dc-tool-ip crashes, and /pc with it)
     DIR* d = opendir(dir.c_str());
     if (!d) return out;
     std::string base = dir;

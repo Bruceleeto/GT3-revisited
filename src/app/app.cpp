@@ -628,7 +628,9 @@ std::string App::open_disc(const std::string& path) {
         disc_ = std::move(disc);
         // (the Vfs keeps its disc: readers hold the Vfs, which reads the disc's volume)
         vfs_ = std::shared_ptr<Vfs>(new Vfs(&disc_->volume()), [disc = disc_](Vfs* v) { delete v; });
+#ifndef _arch_dreamcast // (no mods there)
         vfs_->scan_mods(mods_dir(), &config_);
+#endif
         race::prepare_program_data(*vfs_); // on a thread, while the menus open
         texture_pack::set_pack(vfs_->textures());
         race::set_custom_paints(race::load_custom_paints(*vfs_));
