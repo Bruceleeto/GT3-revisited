@@ -47,9 +47,10 @@ public:
     static IdIndex parse(ByteSpan data);
     std::optional<u32> find(u64 code) const;
     size_t size() const { return map_.size(); }
+    // (sorted by code, the first of a code kept: one block, not a node per entry)
 
 private:
-    std::unordered_map<u64, u32> map_;
+    std::vector<std::pair<u64, u32>> map_;
 };
 
 // GTDT: "GTDT", u16 version, u16 table index (0xFFFF when standalone),
@@ -82,7 +83,8 @@ public:
 
 private:
     IdIndex index_;
-    StringTable strings_;
+    Bytes strings_; // the STDB file: a name read out of it when asked
+    u32 count_ = 0;
     std::unordered_map<u64, std::string> extra_;
 };
 

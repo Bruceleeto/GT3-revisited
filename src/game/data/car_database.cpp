@@ -161,8 +161,12 @@ bool CarDatabase::load(const Reader& read, std::optional<std::string> suffix_opt
         for (size_t i = 0; i < tables.size(); ++i) {
             const size_t t = size_t(layout_[i]);
             tables_[t] = std::move(parsed[i]);
-            by_id_[t].clear();
-            for (size_t r = 0; r < tables_[t].size(); ++r) by_id_[t].emplace(tables_[t].id_of(r), r);
+            std::vector<std::pair<u64, u32>>& v = by_id_[t].v;
+            v.clear();
+            v.reserve(tables_[t].size());
+            for (size_t r = 0; r < tables_[t].size(); ++r) v.emplace_back(tables_[t].id_of(r), u32(r));
+            std::stable_sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+            v.erase(std::unique(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.first == b.first; }), v.end());
         }
         if (layout_[size_t(TableId::Car)] != TableId::Car)
             LOG_INFO("CarDatabase: database/paramdb%s.db (table version 0x%04X) keeps its last six tables in another order", suffix.c_str(),
@@ -258,9 +262,8 @@ size_t CarDatabase::place_of(TableId t) const {
 }
 
 const ByteSpan* CarDatabase::record(TableId t, u64 id) const {
-    const auto& m = by_id_[size_t(t)];
-    auto it = m.find(id);
-    return it == m.end() ? nullptr : &tables_[size_t(t)].records[it->second];
+    const u32* row = by_id_[size_t(t)].find(id);
+    return row ? &tables_[size_t(t)].records[*row] : nullptr;
 }
 
 void CarDatabase::put_record(TableId t, Bytes record) {
@@ -270,11 +273,11 @@ void CarDatabase::put_record(TableId t, Bytes record) {
     extra_records_.push_back(std::move(record));
     ByteSpan r = extra_records_.back();
     u64 id = rd64(r, 0);
-    auto& index = by_id_[size_t(t)];
-    if (auto it = index.find(id); it != index.end()) {
-        tab.records[it->second] = r;
+    IdRows& index = by_id_[size_t(t)];
+    if (const u32* row = index.find(id)) {
+        tab.records[*row] = r;
     } else {
-        index.emplace(id, tab.records.size());
+        index.insert(id, u32(tab.records.size()));
         tab.records.push_back(r);
     }
 }

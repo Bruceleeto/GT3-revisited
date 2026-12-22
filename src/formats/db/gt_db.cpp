@@ -1,5 +1,7 @@
 #include "formats/db/gt_db.h"
 
+#include <algorithm>
+
 namespace gt3r::db {
 
 u64 id_hash(std::string_view label) {
@@ -47,13 +49,18 @@ IdIndex IdIndex::parse(ByteSpan d) {
     if (size_t(count) * 16 + 8 > d.size()) throw FormatError("IDDB: truncated");
     IdIndex x;
     x.map_.reserve(count);
-    for (u32 i = 0; i < count; ++i) x.map_.emplace(rd64(d, 8 + size_t(i) * 16), u32(rd64(d, 16 + size_t(i) * 16)));
+    for (u32 i = 0; i < count; ++i) x.map_.emplace_back(rd64(d, 8 + size_t(i) * 16), u32(rd64(d, 16 + size_t(i) * 16)));
+    auto by_code = [](const std::pair<u64, u32>& a, const std::pair<u64, u32>& b) { return a.first < b.first; };
+    std::stable_sort(x.map_.begin(), x.map_.end(), by_code);
+    x.map_.erase(std::unique(x.map_.begin(), x.map_.end(), [](const auto& a, const auto& b) { return a.first == b.first; }),
+                 x.map_.end());
+    x.map_.shrink_to_fit();
     return x;
 }
 
 std::optional<u32> IdIndex::find(u64 code) const {
-    auto it = map_.find(code);
-    if (it == map_.end()) return std::nullopt;
+    auto it = std::lower_bound(map_.begin(), map_.end(), code, [](const std::pair<u64, u32>& e, u64 c) { return e.first < c; });
+    if (it == map_.end() || it->first != code) return std::nullopt;
     return it->second;
 }
 
@@ -88,11 +95,27 @@ std::vector<ByteSpan> parse_archive(ByteSpan d) {
 
 void IdNames::load(ByteSpan iddb, ByteSpan stdb) {
     index_ = IdIndex::parse(iddb);
-    strings_ = StringTable::parse(stdb);
+    if (!has_magic(stdb, "STDB")) throw FormatError("not an STDB string table");
+    const u32 count = rd32(stdb, 4);
+    if (count > stdb.size() / 4) throw FormatError("STDB: bad count");
+    for (u32 i = 0; i < count; ++i) { // (StringTable::parse's checks, the strings left in place)
+        const u32 off = rd32(stdb, 16 + size_t(i) * 4);
+        if (size_t(off) + 2 > stdb.size() || size_t(off) + 2 + rd16(stdb, off) > stdb.size())
+            throw FormatError("STDB: string past end");
+    }
+    strings_.assign(stdb.begin(), stdb.end());
+    count_ = count;
 }
 
 std::string IdNames::name(u64 code) const {
-    if (auto i = index_.find(code)) return strings_.at(*i);
+    if (auto i = index_.find(code)) {
+        if (*i >= count_) return {}; // (StringTable::at)
+        const ByteSpan d = strings_;
+        const u32 off = rd32(d, 16 + size_t(*i) * 4);
+        std::string s(reinterpret_cast<const char*>(d.data() + off + 2), rd16(d, off));
+        while (!s.empty() && s.back() == '\0') s.pop_back();
+        return s;
+    }
     auto it = extra_.find(code);
     return it == extra_.end() ? std::string() : it->second;
 }

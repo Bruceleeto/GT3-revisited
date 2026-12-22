@@ -21,6 +21,7 @@
 #include "formats/db/gt_db.h"
 #include "game/data/mod_event_def.h"
 
+#include <algorithm>
 #include <array>
 #include <deque>
 #include <functional>
@@ -511,7 +512,19 @@ private:
     Bytes paramdb_;
     std::array<db::Table, size_t(TableId::Count)> tables_;
     std::array<TableId, size_t(TableId::Count)> layout_{}; // file place -> TableId
-    std::array<std::map<u64, size_t>, size_t(TableId::Count)> by_id_;
+    // Each table's records by id (sorted, the first record of an id kept), as a map would hold them in one block each.
+    struct IdRows {
+        std::vector<std::pair<u64, u32>> v;
+        const u32* find(u64 id) const {
+            auto it = std::lower_bound(v.begin(), v.end(), id, [](const std::pair<u64, u32>& e, u64 x) { return e.first < x; });
+            return it != v.end() && it->first == id ? &it->second : nullptr;
+        }
+        void insert(u64 id, u32 row) { // (a new id: put_record)
+            auto it = std::lower_bound(v.begin(), v.end(), id, [](const std::pair<u64, u32>& e, u64 x) { return e.first < x; });
+            v.insert(it, {id, row});
+        }
+    };
+    std::array<IdRows, size_t(TableId::Count)> by_id_;
     db::StringTable paramstr_, unistr_;
     db::IdNames names_;
     std::vector<Car> cars_;
