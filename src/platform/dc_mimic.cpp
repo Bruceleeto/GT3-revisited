@@ -5,6 +5,7 @@
 #include <new>
 
 #if !defined(_arch_dreamcast)
+#include <dlfcn.h>
 #include <execinfo.h>
 #include <malloc.h>
 #include <unistd.h>
@@ -51,40 +52,82 @@ void gt3r::platform::dc_heap_report(int frame) {
 namespace {
 
 std::atomic<size_t> g_used{0}, g_peak{0};
+constexpr int kFrames = 10;
+using u32 = unsigned;
 
-// The live allocations of 64 KB or more and their callers (dumped when the heap runs out).
-struct Big {
-    void* p;
-    size_t n;
-    void* at[6];
+// Every live allocation and its callers, when GT3R_DC_DUMP_FRAME is set: an open table keyed on the pointer
+// (std::malloc's, so it is not counted itself). dump_live writes them to GT3R_DC_DUMP_FILE (default dc_heap.txt) as
+// "<bytes> <code offset> ..." for tools/dc_heap.py.
+struct Live {
+    void* p; // null: free; kGone: removed
+    u32 n;
+    u32 at[kFrames];
 };
-constexpr int kBig = 4096;
-Big g_big[kBig];
-std::atomic_flag g_big_lock = ATOMIC_FLAG_INIT;
+void* const kGone = reinterpret_cast<void*>(1);
+constexpr size_t kSlots = size_t(1) << 21;
+Live* g_live = nullptr;
+std::atomic_flag g_live_lock = ATOMIC_FLAG_INIT;
+uintptr_t g_base = 0;
 void lock() {
-    while (g_big_lock.test_and_set(std::memory_order_acquire)) {}
+    while (g_live_lock.test_and_set(std::memory_order_acquire)) {}
 }
-void unlock() { g_big_lock.clear(std::memory_order_release); }
+void unlock() { g_live_lock.clear(std::memory_order_release); }
+
+bool tracking() {
+    static const bool on = [] {
+        const char* e = std::getenv("GT3R_DC_DUMP_FRAME");
+        if (!e || !*e || !gt3r::platform::dc_paths()) return false;
+        g_live = static_cast<Live*>(std::calloc(kSlots, sizeof(Live)));
+        Dl_info info{};
+        if (dladdr(reinterpret_cast<void*>(&tracking), &info)) g_base = uintptr_t(info.dli_fbase);
+        return g_live != nullptr;
+    }();
+    return on;
+}
+size_t slot_of(void* p) { return (uintptr_t(p) * 0x9E3779B1u >> 7) & (kSlots - 1); }
+
+void note(void* p, size_t n) {
+    void* frames[kFrames + 2];
+    const int k = backtrace(frames, kFrames + 2);
+    lock();
+    for (size_t i = slot_of(p);; i = (i + 1) & (kSlots - 1))
+        if (!g_live[i].p || g_live[i].p == kGone) {
+            Live& l = g_live[i];
+            l.p = p, l.n = u32(n);
+            for (int j = 0; j < kFrames; ++j) l.at[j] = j + 2 < k ? u32(uintptr_t(frames[j + 2]) - g_base) : 0;
+            break;
+        }
+    unlock();
+}
+void forget(void* p) {
+    lock();
+    for (size_t i = slot_of(p); g_live[i].p; i = (i + 1) & (kSlots - 1))
+        if (g_live[i].p == p) {
+            g_live[i].p = kGone;
+            break;
+        }
+    unlock();
+}
 
 void dump_live() {
+    if (!tracking()) return;
+    const char* path = std::getenv("GT3R_DC_DUMP_FILE");
+    std::FILE* f = std::fopen(path && *path ? path : "dc_heap.txt", "w");
+    if (!f) return;
     lock();
-    Big copy[kBig];
-    int n = 0;
-    for (const Big& b : g_big)
-        if (b.p) copy[n++] = b;
-    unlock();
-    std::sort(copy, copy + n, [](const Big& a, const Big& b) { return a.n > b.n; });
-    size_t total = 0;
-    for (int i = 0; i < n; ++i) total += copy[i].n;
-    std::fprintf(stderr, "dc heap: in use %zu KB; live, 64 KB or more: %d blocks, %zu KB\n", g_used.load() >> 10, n,
-                 total >> 10);
-    for (int i = 0; i < n && i < 40; ++i) {
-        std::fprintf(stderr, "  %6zu KB", copy[i].n >> 10);
-        char** names = backtrace_symbols(copy[i].at, 6);
-        for (int k = 0; names && k < 6; ++k) std::fprintf(stderr, " %s", names[k]);
-        std::fprintf(stderr, "\n");
-        std::free(names);
+    size_t total = 0, count = 0;
+    for (size_t i = 0; i < kSlots; ++i) {
+        const Live& l = g_live[i];
+        if (!l.p || l.p == kGone) continue;
+        std::fprintf(f, "%u", l.n);
+        for (u32 a : l.at) std::fprintf(f, " %x", a);
+        std::fputc('\n', f);
+        total += l.n, ++count;
     }
+    unlock();
+    std::fclose(f);
+    std::fprintf(stderr, "dc heap: in use %zu KB; %zu live blocks, %zu KB asked, written to %s\n", g_used.load() >> 10,
+                 count, total >> 10, path && *path ? path : "dc_heap.txt");
 }
 
 size_t limit() {
@@ -118,18 +161,7 @@ void* take(size_t n) {
     }
     void* p = std::malloc(n ? n : 1);
     if (!p) throw std::bad_alloc();
-    if (cap && n >= 64 * 1024) {
-        void* frames[8];
-        const int k = backtrace(frames, 8);
-        lock();
-        for (Big& b : g_big)
-            if (!b.p) {
-                b.p = p, b.n = n;
-                for (int j = 0; j < 6; ++j) b.at[j] = j + 2 < k ? frames[j + 2] : nullptr;
-                break;
-            }
-        unlock();
-    }
+    if (cap && tracking()) note(p, n);
     if (cap) {
         const size_t now = g_used += malloc_usable_size(p);
         for (size_t peak = g_peak.load(); now > peak && !g_peak.compare_exchange_weak(peak, now);) {}
@@ -142,15 +174,7 @@ void give(void* p) {
     if (limit()) {
         const size_t n = malloc_usable_size(p);
         g_used -= n;
-        if (n >= 64 * 1024) {
-            lock();
-            for (Big& b : g_big)
-                if (b.p == p) {
-                    b.p = nullptr;
-                    break;
-                }
-            unlock();
-        }
+        if (tracking()) forget(p);
     }
     std::free(p);
 }
