@@ -192,7 +192,7 @@ int cmd_survey(Disc& disc, const Args&) {
             }
             ++s.ok;
         } catch (const std::exception& ex) {
-            s.failed.push_back(e.path + ": " + ex.what());
+            s.failed.push_back(std::string(e.path) + ": " + ex.what());
         }
     }
     for (auto& [k, s] : st) {

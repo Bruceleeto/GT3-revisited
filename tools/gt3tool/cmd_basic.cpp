@@ -53,7 +53,7 @@ int cmd_extract(Disc& disc, const Args& a) {
     size_t n = 0;
     for (const auto& e : disc.volume().entries()) {
         if (e.path.compare(0, prefix.size(), prefix) != 0) continue;
-        if (!save(a[1] + "/" + e.path, disc.volume().read(e))) return 1;
+        if (!save(a[1] + "/" + std::string(e.path), disc.volume().read(e))) return 1;
         ++n;
     }
     std::printf("extracted %zu files\n", n);

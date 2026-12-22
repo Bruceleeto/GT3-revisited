@@ -32,7 +32,7 @@ int ai_survey(Disc& disc, const Args& a) {
             continue;
         }
         ++files;
-        std::string name = e.path.substr(e.path.rfind('/') + 1);
+        std::string name = std::string(e.path.substr(e.path.rfind('/') + 1));
         std::printf("%-20s len %6.0f", name.c_str(), t->length());
         const auto& lines = t->ai_lines().lines;
         const course::AiLine* ref = lines.size() > 5 && !lines[5].points.empty() ? &lines[5] : nullptr;

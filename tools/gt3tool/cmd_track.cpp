@@ -219,7 +219,7 @@ int track_survey(Disc& disc, const Args& a) {
             total_ns += ns * double(qs.size());
             total_probes += qs.size();
         }
-        std::string name = e.path.substr(e.path.rfind('/') + 1);
+        std::string name = std::string(e.path.substr(e.path.rfind('/') + 1));
         std::printf("%-22s %5s %4d %5d %7.3f %6d %6.2f %5d %8.1f %6zu %6zu%s\n", name.c_str(), t->index_source(),
                     t->grid_count(), on, min_fwd, lc.laps, lc.max_backstep, mismatch, ns, t->walls().size(), lc.wall_hits,
                     grid_ok && lap_ok && mismatch == 0 ? "" : "  <--");
