@@ -5,6 +5,7 @@
 
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -46,6 +47,12 @@ public:
     // Another volume of the set in the same disc Reader (whose files are spread over several *.VOL files): its entries
     // join this one's, a path already here staying this one's.
     void add_part(u64 base_offset, u64 length);
+    // The files make assets extracted (`dir`/vol, listed in `dir`/vol/index.txt, decompressed) and the program
+    // (`dir`/root/CORE.GT3), with the release's data set and identity as the disc gives them. Throws when the
+    // index cannot be read.
+    static std::unique_ptr<Volume> open_folder(const std::string& dir);
+    // index.txt for open_folder: its identity line, then the entries under any of `prefixes`, one a line.
+    std::string folder_index(const std::vector<std::string>& prefixes) const;
 
     const std::vector<Entry>& entries() const { return entries_; }
     const Entry* find(const std::string& path) const;
@@ -84,7 +91,9 @@ private:
     std::string disc_key_, serial_;
     static std::string node_name(ByteSpan toc, u32 offset);
 
-    Reader& file_;
+    explicit Volume(std::string folder);
+    Reader* file_ = nullptr; // the disc's GT3.VOL, or none: the files in folder_
+    std::string folder_;     // open_folder's `dir`/vol/
     std::string name_;
     struct Part {
         u64 base, length;

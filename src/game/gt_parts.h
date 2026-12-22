@@ -66,4 +66,7 @@ bool stock_turbo(const data::CarDatabase& db, const data::Car& car);
 // goods and an FF, MR or RR car no driveshaft goods.
 int stock_goods(const data::CarDatabase& db, const data::Car& car, size_t slot);
 
+// The car's fitted parts make it a tuned car (GT3's test 0x2362B8, see gt_parts.cpp); GtMode::tuned.
+bool parts_tuned(const data::CarDatabase& db, const std::string& label, const std::array<u64, 27>& parts);
+
 } // namespace gt3r::game

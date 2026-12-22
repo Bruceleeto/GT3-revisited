@@ -10,7 +10,6 @@
 #include "formats/png_reader.h"
 #include "formats/png_writer.h"
 
-#include <SDL3/SDL.h>
 
 #include <algorithm>
 #include <cmath>
@@ -70,18 +69,8 @@ namespace {
 
 void collect_pngs(const std::string& dir, int depth, std::vector<std::pair<u64, std::string>>& out) {
     if (depth > 16) return;
-    struct Ctx {
-        std::vector<std::string> names;
-    } ctx;
-    SDL_EnumerateDirectory(
-        dir.c_str(),
-        [](void* user, const char*, const char* name) {
-            static_cast<Ctx*>(user)->names.push_back(name);
-            return SDL_ENUM_CONTINUE;
-        },
-        &ctx);
-    std::sort(ctx.names.begin(), ctx.names.end());
-    for (const std::string& name : ctx.names) {
+    for (const HostDirEntry& e : host_dir_entries(dir)) {
+        const std::string& name = e.name;
         const std::string path = dir + "/" + name;
         if (host_is_directory(path)) collect_pngs(path, depth + 1, out);
         else if (std::optional<u64> key = key_in_file_name(name)) out.emplace_back(*key, path);

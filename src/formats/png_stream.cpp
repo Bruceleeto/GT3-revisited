@@ -3,7 +3,6 @@
 #include "base/file.h"
 #include "formats/png_writer.h"
 
-#include <SDL3/SDL_iostream.h>
 
 #include <cstdio>
 
@@ -61,7 +60,7 @@ bool PngStreamWriter::error() const {
 }
 
 void PngStreamWriter::run() {
-    SDL_IOStream* f = nullptr;
+    std::FILE* f = nullptr;
     u32 in_file = 0, index = 0;
     for (;;) {
         Frame fr;
@@ -75,13 +74,13 @@ void PngStreamWriter::run() {
         cv_.notify_all(); // (room in the queue)
         const Bytes png = encode_png_rgb(fr.w, fr.h, fr.rgba, level_);
         if (!f || in_file >= per_file_) {
-            if (f) SDL_CloseIO(f);
+            if (f) std::fclose(f);
             f = host_open_write(dir_ + "/" + segment_name(index));
             in_file = 0;
             std::lock_guard lock(m_);
             if (f) ++index, files_ = index;
         }
-        const bool ok = f && SDL_WriteIO(f, png.data(), png.size()) == png.size();
+        const bool ok = f && std::fwrite(png.data(), 1, png.size(), f) == png.size();
         std::lock_guard lock(m_);
         if (!ok) {
             failed_ = true;
@@ -91,7 +90,7 @@ void PngStreamWriter::run() {
         }
         ++in_file, ++written_;
     }
-    if (f) SDL_CloseIO(f);
+    if (f) std::fclose(f);
 }
 
 } // namespace gt3r

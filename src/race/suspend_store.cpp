@@ -4,7 +4,6 @@
 #include "race/suspend_paint.h"
 #include "sim/exact/suspend_container.h"
 
-#include <SDL3/SDL_iostream.h>
 
 #include <algorithm>
 #include <array>
@@ -35,19 +34,10 @@ bool same_bytes(ByteSpan a, ByteSpan b) {
 }
 
 bool write_closed(const std::string& path, ByteSpan data) {
-    SDL_IOStream* io = host_open_write(path);
+    std::FILE* io = host_open_write(path);
     if (!io) return false;
-    size_t done = 0;
-    bool ok = true;
-    while (done < data.size()) {
-        const size_t n = SDL_WriteIO(io, data.data() + done, data.size() - done);
-        if (n == 0) {
-            ok = false;
-            break;
-        }
-        done += n;
-    }
-    if (!SDL_CloseIO(io)) ok = false;
+    bool ok = data.empty() || std::fwrite(data.data(), 1, data.size(), io) == data.size();
+    if (std::fclose(io) != 0) ok = false;
     return ok;
 }
 

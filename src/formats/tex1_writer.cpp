@@ -100,7 +100,7 @@ Source source_of(ByteSpan d) {
         for (u32 l = 1; l <= levels; ++l) {
             p.mip_tbp[l - 1] = u32(mip1 >> (20 * (l - 1))) & 0x3FFF;
             p.mip_tbw[l - 1] = u32(mip1 >> (20 * (l - 1) + 14)) & 0x3F;
-            const u32 w = std::max(1u, x.width >> l), h = std::max(1u, x.height >> l);
+            const u32 w = std::max<u32>(1, x.width >> l), h = std::max<u32>(1, x.height >> l);
             std::vector<u32> m(size_t(w) * h);
             gs.read_texels(p.mip_tbp[l - 1], p.mip_tbw[l - 1], z.psm, 0, 0, w, h, m.data());
             for (u32& v : m) v &= mask;
@@ -114,7 +114,7 @@ Source source_of(ByteSpan d) {
             for (u32 k = 0; k < (four_bit(z.psm) ? 1u : 16u); ++k) {
                 const u32 e0 = first + 16 * k;
                 const auto [x0, y0] = entry_xy(e0);
-                const auto key = sp == u32(Psm::CT32) ? std::make_tuple(sp, GsMemory::word_of(z.cbp, 1, x0, y0), 0u)
+                const auto key = sp == u32(Psm::CT32) ? std::make_tuple(sp, GsMemory::word_of(z.cbp, 1, x0, y0), u32(0))
                                                       : std::make_tuple(sp, z.cbp, e0);
                 auto it = palette_at.find(key);
                 if (it == palette_at.end()) {
@@ -207,7 +207,7 @@ Bytes write_tex1(const Source& s) {
             }
             throw FormatError("Tex1: the textures do not fit GS memory");
         };
-        auto width_of = [](u32 psm, u32 w) { return std::max(indexed(psm) ? 2u : 1u, w / 64); };
+        auto width_of = [](u32 psm, u32 w) { return std::max<u32>(indexed(psm) ? 2 : 1, w / 64); };
         // The largest first; the same picture once.
         std::vector<size_t> order(s.textures.size());
         for (size_t i = 0; i < order.size(); ++i) order[i] = i;
@@ -234,7 +234,7 @@ Bytes write_tex1(const Source& s) {
             p.tbw = width_of(t.psm, t.width);
             p.tbp = take(t.psm, t.width, t.height, p.tbw, 1);
             for (size_t l = 0; l < t.mips.size() && l < 3; ++l) {
-                const u32 w = std::max(1u, t.width >> (l + 1)), h = std::max(1u, t.height >> (l + 1));
+                const u32 w = std::max<u32>(1, t.width >> (l + 1)), h = std::max<u32>(1, t.height >> (l + 1));
                 p.mip_tbw[l] = width_of(t.psm, w);
                 p.mip_tbp[l] = take(t.psm, w, h, p.mip_tbw[l], 1);
             }
@@ -294,7 +294,7 @@ Bytes write_tex1(const Source& s) {
         const Texture::Place& p = place[i];
         write_image(p.tbp, p.tbw, t.psm, t.width, t.height, t.texels);
         for (size_t l = 0; l < t.mips.size() && l < 3; ++l) {
-            const u32 w = std::max(1u, t.width >> (l + 1)), h = std::max(1u, t.height >> (l + 1));
+            const u32 w = std::max<u32>(1, t.width >> (l + 1)), h = std::max<u32>(1, t.height >> (l + 1));
             if (t.mips[l].size() != size_t(w) * h) throw FormatError("Tex1 texture: a mip level of the wrong size");
             write_image(p.mip_tbp[l], p.mip_tbw[l], t.psm, w, h, t.mips[l]);
         }

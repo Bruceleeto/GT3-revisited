@@ -1,8 +1,7 @@
 #include "base/frame_clock.h"
 
-#include <SDL3/SDL_timer.h>
-
 #include <atomic>
+#include <chrono>
 #include <random>
 
 namespace gt3r::frame_clock {
@@ -10,11 +9,16 @@ namespace gt3r::frame_clock {
 namespace {
 std::atomic<bool> g_fixed{false};
 std::atomic<u64> g_ns{1'000'000'000};
+const std::chrono::steady_clock::time_point g_start = std::chrono::steady_clock::now();
+
+u64 steady_ns() {
+    return u64(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - g_start).count());
+}
 } // namespace
 
-u64 now_ns() { return g_fixed.load(std::memory_order_relaxed) ? g_ns.load(std::memory_order_relaxed) : SDL_GetTicksNS(); }
+u64 now_ns() { return g_fixed.load(std::memory_order_relaxed) ? g_ns.load(std::memory_order_relaxed) : steady_ns(); }
 
-u64 counter() { return g_fixed.load(std::memory_order_relaxed) ? now_ns() : SDL_GetPerformanceCounter(); }
+u64 counter() { return now_ns(); }
 
 u32 random_seed() { return g_fixed.load(std::memory_order_relaxed) ? 0x6A09E667u : std::random_device{}(); }
 

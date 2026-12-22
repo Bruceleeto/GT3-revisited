@@ -109,7 +109,7 @@ SourcePacket packet_of(const Gtm1& g, const Packet& pk) {
 // The size of the set at `off`: a Tex1's own, else (a set without textures) its 0x80-byte header.
 size_t texset_size(ByteSpan d, u32 off) {
     const size_t n = Tex1::is_tex1(d.subspan(off)) ? rd32(d, off + 0xC) : 0x80;
-    return std::min(n, d.size() - off);
+    return std::min<size_t>(n, d.size() - off);
 }
 
 // The VIF code of an UNPACK (usn and flg set, as every course packet's).

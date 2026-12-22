@@ -2,7 +2,6 @@
 
 #include "base/file.h"
 
-#include <SDL3/SDL_iostream.h>
 
 #include <algorithm>
 #include <cstring>
@@ -41,7 +40,7 @@ bool WavWriter::open(const std::string& path, u32 rate, u32 channels) {
     rate_ = rate, channels_ = channels, bytes_ = 0, failed_ = false;
     u8 h[44];
     header(h, rate_, channels_, 0);
-    if (SDL_WriteIO(io_, h, sizeof h) != sizeof h) failed_ = true;
+    if (std::fwrite(h, 1, sizeof h, io_) != sizeof h) failed_ = true;
     return !failed_;
 }
 
@@ -49,7 +48,7 @@ bool WavWriter::write(const s16* samples, size_t count) {
     if (!io_ || failed_) return false;
     const size_t n = count * sizeof(s16);
     // (little-endian on every platform the game runs on, as the file is)
-    if (SDL_WriteIO(io_, samples, n) != n) return !(failed_ = true);
+    if (std::fwrite(samples, 1, n, io_) != n) return !(failed_ = true);
     bytes_ += n;
     return true;
 }
@@ -58,8 +57,8 @@ bool WavWriter::close() {
     if (!io_) return true;
     u8 h[44];
     header(h, rate_, channels_, bytes_);
-    bool ok = !failed_ && SDL_SeekIO(io_, 0, SDL_IO_SEEK_SET) == 0 && SDL_WriteIO(io_, h, sizeof h) == sizeof h;
-    ok = SDL_CloseIO(io_) && ok;
+    bool ok = !failed_ && std::fseek(io_, 0, SEEK_SET) == 0 && std::fwrite(h, 1, sizeof h, io_) == sizeof h;
+    ok = std::fclose(io_) == 0 && ok;
     io_ = nullptr;
     return ok;
 }

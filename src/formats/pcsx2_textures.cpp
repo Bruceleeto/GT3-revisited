@@ -2,11 +2,9 @@
 
 #include "base/file.h"
 #include "base/config.h"
-#include "platform/document_tree.h"
 #include "formats/png_reader.h"
 #include "formats/png_writer.h"
 
-#include <SDL3/SDL.h>
 
 #define XXH_INLINE_ALL
 #include "../../third_party/xxhash/xxhash.h"
@@ -34,16 +32,8 @@ std::vector<u32> cut(const scene::Texture& t, const Tex1::Region& r) {
 // Files under `dir` (any depth), by name.
 void files_in(const std::string& dir, int depth, std::vector<std::pair<std::string, std::string>>& out) {
     if (depth > 16) return;
-    std::vector<std::string> names;
-    SDL_EnumerateDirectory(
-        dir.c_str(),
-        [](void* user, const char*, const char* name) {
-            static_cast<std::vector<std::string>*>(user)->push_back(name);
-            return SDL_ENUM_CONTINUE;
-        },
-        &names);
-    std::sort(names.begin(), names.end());
-    for (const std::string& name : names) {
+    for (const HostDirEntry& e : host_dir_entries(dir)) {
+        const std::string& name = e.name;
         const std::string path = dir + "/" + name;
         if (host_is_directory(path)) files_in(path, depth + 1, out);
         else out.emplace_back(name, path);
@@ -221,24 +211,8 @@ std::optional<std::string> pcsx2_lookup_name(std::string_view filename) {
 namespace {
 void collect_pictures(const std::string& dir, int depth, std::vector<std::pair<std::string, std::string>>& out) {
     if (depth > 16) return;
-#if defined(SDL_PLATFORM_ANDROID)
-    if (platform::is_document_tree_path(dir)) {
-        // The whole folder in one call (a folder at a time costs a provider round trip each).
-        for (const auto& entry : platform::document_files(dir, 16 - depth)) {
-            const size_t slash = entry.name.find_last_of('/');
-            if (auto name = pcsx2_lookup_name(slash == std::string::npos ? entry.name : entry.name.substr(slash + 1)))
-                out.emplace_back(std::move(*name), dir + "/" + entry.name);
-        }
-        return;
-    }
-#endif
-    std::vector<std::string> names;
-    SDL_EnumerateDirectory(dir.c_str(), [](void* out, const char*, const char* name) {
-        static_cast<std::vector<std::string>*>(out)->emplace_back(name);
-        return SDL_ENUM_CONTINUE;
-    }, &names);
-    std::sort(names.begin(), names.end());
-    for (const auto& filename : names) {
+    for (const HostDirEntry& e : host_dir_entries(dir)) {
+        const std::string& filename = e.name;
         if (ends_with_png(filename)) {
             if (auto name = pcsx2_lookup_name(filename)) out.emplace_back(std::move(*name), dir + "/" + filename);
         } else {
@@ -401,8 +375,8 @@ std::optional<Tex1::Image> pcsx2_ui_picture(const Tex1& set, const GsMemory& gs,
     out.original_height = region.height;
     const u32 longest = std::max(raw->width, raw->height);
     const u32 limit = std::min(longest, Pack::kMaxSide);
-    out.width = std::max(1u, raw->width * limit / longest);
-    out.height = std::max(1u, raw->height * limit / longest);
+    out.width = std::max<u32>(1, raw->width * limit / longest);
+    out.height = std::max<u32>(1, raw->height * limit / longest);
     out.rgba.resize(size_t(out.width) * out.height);
     for (u32 y = 0; y < out.height; ++y)
         for (u32 x = 0; x < out.width; ++x) {

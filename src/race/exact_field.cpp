@@ -15,8 +15,9 @@
 #include "sim/exact/race.h"
 #include "sim/exact/race_record.h"
 
-#include <SDL3/SDL_timer.h>
 
+#include <chrono>
+#include <cstdlib>
 #include <algorithm>
 #include <functional>
 #include <cmath>
@@ -479,11 +480,13 @@ public:
         // ghost's device (0x17AAD8's kind 0).
         if (solitaire(opts_.kind)) {
             const bool fr = opts_.kind == ex::Conductor::FreeRun;
-            ex::SoloRecorders r = fr && opts_.free_run ? *opts_.free_run : ex::SoloRecorders(fr, ex::later_store(data_->behaviour()));
-            r.ghost_option = opts_.ghost_option;
-            if (opts_.ghost && ghost_entry) r.run_to_ghost(ex::run_recording_of(*opts_.ghost));
-            r.start();
-            rs.recorders = std::make_shared<const ex::SoloRecorders>(std::move(r));
+            // (on the heap, as every race-sized object here: the Dreamcast's stack is small)
+            auto r = fr && opts_.free_run ? std::make_shared<ex::SoloRecorders>(*opts_.free_run)
+                                          : std::make_shared<ex::SoloRecorders>(fr, ex::later_store(data_->behaviour()));
+            r->ghost_option = opts_.ghost_option;
+            if (opts_.ghost && ghost_entry) r->run_to_ghost(ex::run_recording_of(*opts_.ghost));
+            r->start();
+            rs.recorders = std::move(r);
             rs.ghost_car = ghost_entry ? humans_ : -1;
             if (fr) visit_ = opts_.free_run;
         }
@@ -610,7 +613,7 @@ public:
             analysed = std::make_shared<ex::RaceRecord>(r);
             std::erase_if(analysed->changes, [](const ex::RaceChange& c) { return c.car != 0; });
             rs.entries.resize(1);
-            ex::SoloRecorders s(false, ex::later_store(data_->behaviour()));
+            auto s = std::make_shared<ex::SoloRecorders>(false, ex::later_store(data_->behaviour()));
             const ex::RaceRecord* b = opts_.analysis_b.get();
             rs.sparks.resize(std::min<size_t>(rs.sparks.size(), 1));
             if (b && !b->entries.empty()) {
@@ -620,8 +623,8 @@ public:
                 rs.ghost_switch = 1;
                 if (!b->sparks.empty() && !b->sparks[0].empty()) rs.sparks.resize(1), rs.sparks.push_back(b->sparks[0]);
             }
-            s.analysis(ex::run_recording_of(r), b ? ex::run_recording_of(*b) : std::vector<u8>{});
-            rs.recorders = std::make_shared<const ex::SoloRecorders>(std::move(s));
+            s->analysis(ex::run_recording_of(r), b ? ex::run_recording_of(*b) : std::vector<u8>{});
+            rs.recorders = std::move(s);
             rs.ghost_car = rs.entries.size() > 1 ? 1 : -1;
             rs.external_ghost = false;
         }
@@ -741,7 +744,7 @@ public:
             ~StepDepth() { --n; }
         } depth(step_depth_);
         if (step_probe_) step_probe_(*this);
-        const Uint64 t0 = SDL_GetPerformanceCounter();
+        const auto t0 = std::chrono::steady_clock::now();
         for (ex::PadFrame& f : frames_) f = {};
         if (play_) { // a replay: the recorded changes and frames
             if (!failed_) {
@@ -794,12 +797,12 @@ public:
                      *play_end_ ? "matches" : "DIFFERS FROM");
         }
         // The step's frame cost (GT3R_RACE debug=1 logs it; the perf overlay's ticks include it).
-        step_ms_ += double(SDL_GetPerformanceCounter() - t0) * 1000.0 / double(SDL_GetPerformanceFrequency());
+        step_ms_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         if (++steps_ % 600 == 0) {
             LOG_INFO("Race (exact): %.3f ms per race step (%d cars, last 600 steps)", step_ms_ / 600.0, race_->size());
             step_ms_ = 0;
         }
-        static const bool debug = SDL_getenv("GT3R_EXACT_DEBUG") != nullptr;
+        static const bool debug = std::getenv("GT3R_EXACT_DEBUG") != nullptr;
         if (debug && steps_ % 120 == 0)
             for (int i = 0; i < race_->size(); ++i) {
                 const ex::Car& c = race_->cars()[size_t(i)];
@@ -1118,12 +1121,12 @@ public:
         if (i < 0 || i >= race_->size()) return false;
         const ex::RaceChange c{0, ex::RaceChange::DriveOn, u8(i)};
         if (rec_ && rec_->frames > 0 && step_depth_ == 0) {
-            ex::ExactRace probe(*race_);
+            auto probe = std::make_unique<ex::ExactRace>(*race_); // (64 KB: not on the stack)
             if (continuation_active_ && rec_)
                 for (size_t k = continuation_change_; k < rec_->changes.size() && rec_->changes[k].frame <= rec_->frames; ++k)
-                    ex::apply_change(probe, rec_->changes[k]);
-            for (const ex::RaceChange& q : pending_changes_) ex::apply_change(probe, q);
-            if (!probe.drive_on(i)) return false;
+                    ex::apply_change(*probe, rec_->changes[k]);
+            for (const ex::RaceChange& q : pending_changes_) ex::apply_change(*probe, q);
+            if (!probe->drive_on(i)) return false;
             rec_->add_change(c);
             pending_changes_.push_back(c);
             return true;
@@ -1146,9 +1149,9 @@ public:
         r->final_hash = ex::race_hash(*race_);
         // The player's recording as the race's end closes it (0x17AA48): a whole-run ghost plays it.
         if (const ex::SoloRecorders* s = race_->recorders()) {
-            ex::SoloRecorders done = *s;
-            done.end();
-            r->run_recording = done.run_recording();
+            auto done = std::make_unique<ex::SoloRecorders>(*s);
+            done->end();
+            r->run_recording = done->run_recording();
         }
         return r;
     }
@@ -1235,9 +1238,9 @@ public:
             if ((k && prefix.nested[k].frame < last) || prefix.nested[k].frame >= prefix.frames) return fail("suspended nested steps are outside the prefix");
             last = prefix.nested[k].frame;
         }
-        const ex::ExactRaceSnapshot state = ex::capture_exact_snapshot(*race);
-        if (std::any_of(state.posed.begin(), state.posed.end(), [](u8 v) { return v != 0; })) return fail("posed or online state is outside suspend v1");
-        if ((ex::exact_snapshot_features(state) & ex::suspend::kFeatureLaterBuild) != 0) return fail("later-build state is outside suspend v1");
+        const std::unique_ptr<const ex::ExactRaceSnapshot> state(new ex::ExactRaceSnapshot(ex::capture_exact_snapshot(*race)));
+        if (std::any_of(state->posed.begin(), state->posed.end(), [](u8 v) { return v != 0; })) return fail("posed or online state is outside suspend v1");
+        if ((ex::exact_snapshot_features(*state) & ex::suspend::kFeatureLaterBuild) != 0) return fail("later-build state is outside suspend v1");
         auto continued = std::make_shared<ex::RaceRecord>(prefix);
         // Install the live nested-pad recorder before any field state is replaced: allocating it here cannot leave a
         // half-installed shell if it fails.
@@ -1491,8 +1494,9 @@ std::shared_ptr<const ExactFieldSnapshot> ExactField::snapshot() const {
 }
 
 std::shared_ptr<const ExactFieldSnapshot> ExactField::take() const {
-    auto s = std::make_shared<ExactFieldSnapshot>(ExactFieldSnapshot{*race_, playback_, stepped_, lap_done_, failed_, last_lap_s_,
-                                                                     play_end_, play_end_hash_, cars_, 0});
+    // (built where it lives: `new` of the aggregate, not a 64 KB temporary on the stack)
+    std::shared_ptr<ExactFieldSnapshot> s(new ExactFieldSnapshot{*race_, playback_, stepped_, lap_done_, failed_, last_lap_s_,
+                                                                 play_end_, play_end_hash_, cars_, 0});
     s->race.set_nested_pads({}); // (the playback's hook into the live race; restore sets it again)
     s->bytes = sizeof(ExactFieldSnapshot) + s->race.heap_bytes() + sizeof(ex::RacePlayback) +
                s->cars.capacity() * sizeof(ExactField::CarView);

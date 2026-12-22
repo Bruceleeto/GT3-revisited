@@ -6,7 +6,6 @@
 #include "disc/core_image.h"
 #include "formats/db/gt_db.h"
 #include "game/data/car_database.h"
-#include "game/net_car.h"
 #include "race/arcade_car.h"
 #include "vfs/vfs.h"
 
@@ -233,26 +232,6 @@ std::optional<ex::Equipment> exact_equipment(const data::CarDatabase& db, const 
     return std::nullopt;
 }
 
-ExactCarSource exact_online_source(const data::CarDatabase& db, const game::OnlineCar& c, const std::string& course,
-                                   sim::EngineCondition* condition) {
-    using K = game::OnlineCar::Kind;
-    if (condition) *condition = {};
-    if (c.kind == K::Garage) {
-        if (condition)
-            *condition = {0, std::isfinite(c.engine_wear_m) ? c.engine_wear_m : 0.0f, std::isfinite(c.oil_m) ? c.oil_m : 0.0f};
-        return {c.car, c.parts, c.settings};
-    }
-    if (c.kind == K::Arcade)
-        if (std::optional<ArcadeCar> ac = arcade_car_on(db, c.arcade, c.tires >= 0 ? c.tires : 10, course))
-            return {ac->label, std::nullopt, std::nullopt, ac->stage};
-    // A disc or mod car with the lobby's tires or settings: its parts with those tires, and those settings.
-    if (c.tires >= 0 || c.tune)
-        if (std::optional<std::array<u64, 27>> parts = game::online_car_parts(db, c))
-            if (std::optional<sim::CarSettings> settings = game::online_car_settings(db, c)) return {c.car, parts, settings};
-    ExactCarSource s;
-    s.label = c.car;
-    return s;
-}
 
 u8 exact_course_category(const data::CarDatabase& db, const std::string& course) {
     const ByteSpan* r = db.record(data::TableId::Course, course);

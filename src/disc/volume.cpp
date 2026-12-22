@@ -1,6 +1,7 @@
 #include "disc/volume.h"
 
 #include "base/gzip.h"
+#include "disc/core_image.h"
 #include "base/log.h"
 #include "disc/iso9660.h"
 
@@ -9,7 +10,7 @@
 
 namespace gt3r {
 
-Volume::Volume(Reader& file, u64 base_offset, u64 length, std::string name) : file_(file), name_(std::move(name)) {
+Volume::Volume(Reader& file, u64 base_offset, u64 length, std::string name) : file_(&file), name_(std::move(name)) {
     parts_.push_back({base_offset, length});
     read_toc(0);
     LOG_INFO("%s: %zu files", name_.c_str(), entries_.size());
@@ -23,13 +24,69 @@ void Volume::add_part(u64 base_offset, u64 length) {
     LOG_INFO("%s: %zu more files from volume %zu", name_.c_str(), entries_.size() - before, parts_.size() - 1);
 }
 
+Volume::Volume(std::string folder) : folder_(std::move(folder)), name_(folder_) {}
+
+std::unique_ptr<Volume> Volume::open_folder(const std::string& dir) {
+    std::unique_ptr<Volume> v(new Volume(dir + "/vol/"));
+    const std::optional<Bytes> index = read_host_file(dir + "/vol/index.txt");
+    if (!index) throw FormatError("cannot read " + dir + "/vol/index.txt (make assets)");
+    const std::string text(index->begin(), index->end());
+    std::string key, serial;
+    size_t at = 0;
+    for (size_t end; (end = text.find('\n', at)) != std::string::npos; at = end + 1) {
+        const std::string line = text.substr(at, end - at);
+        if (line.rfind("gt3r-pc ", 0) == 0) { // gt3r-pc <serial> <key>
+            const size_t sp = line.find(' ', 8);
+            serial = line.substr(8, sp - 8);
+            key = sp == std::string::npos ? "" : line.substr(sp + 1);
+            continue;
+        }
+        const size_t sp = line.find(' ');
+        if (sp == std::string::npos) continue;
+        Entry e;
+        e.size = u32(std::strtoul(line.c_str(), nullptr, 10));
+        e.stored_size = e.size;
+        e.path = line.substr(sp + 1);
+        v->index_[e.path] = v->entries_.size();
+        v->entries_.push_back(std::move(e));
+    }
+    const std::string core = dir + "/root/CORE.GT3";
+    v->set_program_reader([core] {
+        std::optional<Bytes> b = read_host_file(core);
+        if (!b) throw FormatError("cannot read " + core);
+        return *b;
+    });
+    Region region = Region::America;
+    ProgramFiles files;
+    if (std::optional<Bytes> program = v->read_program()) {
+        const CoreImage image = CoreImage::decode(*program);
+        region = region_of_program(image.program).value_or(region_of_serial(serial).value_or(Region::America));
+        files = files_of_program(image.program);
+    }
+    v->set_region_data(RegionData::of_program(region, files));
+    v->set_identity(key, serial);
+    LOG_INFO("%s: %zu files (%s, key %s)", v->name_.c_str(), v->entries_.size(), serial.c_str(), key.c_str());
+    return v;
+}
+
+std::string Volume::folder_index(const std::vector<std::string>& prefixes) const {
+    std::string out = "gt3r-pc " + serial_ + " " + disc_key() + "\n";
+    for (const Entry& e : entries_)
+        for (const std::string& p : prefixes)
+            if (e.path.compare(0, p.size(), p) == 0) {
+                out += std::to_string(e.size) + " " + e.path + "\n";
+                break;
+            }
+    return out;
+}
+
 void Volume::read_toc(u8 part) {
     const Part& p = parts_[part];
-    Bytes hdr = file_.read_at(p.base, 0x14);
+    Bytes hdr = file_->read_at(p.base, 0x14);
     if (rd32(hdr, 0) != kMagic) throw FormatError(name_ + ": bad magic");
     u32 toc_size = rd32(hdr, 0x08);
     if (toc_size < 0x14 || toc_size > p.length) throw FormatError(name_ + ": bad toc size");
-    Bytes toc = file_.read_at(p.base, toc_size);
+    Bytes toc = file_->read_at(p.base, toc_size);
     const size_t first = entries_.size();
     walk(toc, 0x14, "", 0, part);
     // A path the set already has stays the earlier volume's.
@@ -94,7 +151,12 @@ std::vector<std::string> Volume::list_dir(const std::string& dir) const {
 }
 
 Bytes Volume::read_raw(const Entry& e) const {
-    return file_.read_at(parts_[e.part].base + u64(e.sector) * kSectorSize, e.stored_size);
+    if (!file_) {
+        std::optional<Bytes> b = read_host_file(folder_ + e.path);
+        if (!b) throw FormatError("cannot read " + folder_ + e.path);
+        return std::move(*b);
+    }
+    return file_->read_at(parts_[e.part].base + u64(e.sector) * kSectorSize, e.stored_size);
 }
 
 Bytes Volume::read(const Entry& e) const {
@@ -105,7 +167,13 @@ Bytes Volume::read(const Entry& e) const {
 void Volume::read_range(const Entry& e, u64 offset, void* out, size_t len) const {
     if (e.compressed) throw FormatError("range read of compressed entry: " + e.path);
     if (offset > e.size || e.size - offset < len) throw FormatError("range read out of bounds: " + e.path);
-    file_.read_at(parts_[e.part].base + u64(e.sector) * kSectorSize + offset, out, len);
+    if (!file_) {
+        std::unique_ptr<File> f = File::open(folder_ + e.path);
+        if (!f) throw FormatError("cannot read " + folder_ + e.path);
+        f->read_at(offset, out, len);
+        return;
+    }
+    file_->read_at(parts_[e.part].base + u64(e.sector) * kSectorSize + offset, out, len);
 }
 
 std::optional<Bytes> Volume::read_program() const {

@@ -1,13 +1,13 @@
 #include "vfs/vfs.h"
+
+#include "base/file.h"
 #include "formats/pcsx2_textures.h"
 
 #include "base/config.h"
 #include "base/log.h"
 #include "disc/disc.h"
 #include "formats/course/course_recipe.h"
-#include "platform/ios_files.h"
 
-#include <SDL3/SDL_filesystem.h>
 
 #include <algorithm>
 #include <cstring>
@@ -45,14 +45,7 @@ void Vfs::set_course_recipes(CourseRecipes recipes) {
 
 std::vector<std::string> list_host_dir(const std::string& dir) {
     std::vector<std::string> out;
-    SDL_EnumerateDirectory(
-        dir.c_str(),
-        [](void* user, const char*, const char* name) {
-            static_cast<std::vector<std::string>*>(user)->push_back(name);
-            return SDL_ENUM_CONTINUE;
-        },
-        &out);
-    std::sort(out.begin(), out.end());
+    for (HostDirEntry& e : host_dir_entries(dir)) out.push_back(std::move(e.name)); // (sorted)
     return out;
 }
 
@@ -102,11 +95,6 @@ void Vfs::scan_mods(const std::string& mods_dir, const IniDocument* config) {
             mod.author = ini->get("mod", "author").value_or("");
             mod.description = ini->get("mod", "description").value_or("");
             if (auto folder = ini->get("mod", "pcsx2_folder"); folder && !folder->empty()) {
-                const auto slash = mods_dir.find_last_of("/\\");
-                const auto parent = slash == std::string::npos ? std::string() : mods_dir.substr(0, slash + 1);
-                if (platform::restore_folder_access(*ini, "mod", "pcsx2_folder", parent) && !ini->save(root + "/mod.ini"))
-                    LOG_WARN("Could not save %s/mod.ini", root.c_str());
-                folder = ini->get("mod", "pcsx2_folder");
                 const std::string rel = ini->get("mod", "pcsx2_replacements").value_or("replacements");
                 mod.pcsx2_folder = rel == "." ? *folder : *folder + "/" + rel;
             }

@@ -30,7 +30,7 @@
 // no lamps. format_lamps writes every field, so its text read back gives the same lamps (but for a
 // test point that is no place, which it leaves out).
 
-#include "race/lamp_glows.h"
+#include "race/car_lamp_set.h"
 
 #include <array>
 #include <optional>

@@ -7,6 +7,9 @@
 #   make gt3tool       build the disc tools -> build/linux/gt3tool
 #   make diffharness   the original's routines beside ours -> build/linux/gt3r_diffharness
 #   make assets        extract the disc's files into pc/ (git-ignored)
+#   make dc            the Dreamcast build (KallistiOS) -> gt3r.elf: for now a headless race from /pc
+#   make dcsim         that program for this PC on KOS's malloc in the Dreamcast's RAM -> build/dcsim/gt3r
+#                      (after make dc; DCSIM_MEGS=16 for 16 MB): what holds the memory
 #   make check         build and run the unit tests
 #   make clean         remove build/linux/
 #
@@ -26,8 +29,12 @@ PLATFORM ?= linux
 DEBUG    ?= 0
 VERSION  := 0.9.7
 
-ifneq ($(PLATFORM),linux)
-  $(error PLATFORM must be linux)
+ifeq ($(PLATFORM),dc)
+  ifndef KOS_BASE
+    $(error PLATFORM=dc needs the KOS environment: source /opt/toolchains/dc/kos/environ.sh, or use make dc)
+  endif
+else ifneq ($(PLATFORM),linux)
+  $(error PLATFORM must be linux or dc)
 endif
 
 CXX     ?= g++
@@ -66,16 +73,27 @@ PKG_32      := PKG_CONFIG_LIBDIR=/usr/lib/i386-linux-gnu/pkgconfig:/usr/share/pk
 DEPS_CFLAGS := $(shell $(PKG_32) --cflags sdl3 zlib)
 DEPS_LIBS   := $(shell $(PKG_32) --libs sdl3 zlib)
 
-CPPFLAGS := -DGT3R_GLES=1 -DGT3R_BUILD_CONFIG='"$(CONFIG)"' \
+CPPFLAGS := -DGT3R_GLES=1 -D_FILE_OFFSET_BITS=64 -DGT3R_BUILD_CONFIG='"$(CONFIG)"' \
   -Isrc -I$(GEN) -isystem third_party/khronos -isystem third_party/stb -isystem third_party/sh4zam/include $(DEPS_CFLAGS)
 CXXFLAGS := -std=c++20 $(ARCH) $(OPT) -Wall -Wextra -Wno-unused-parameter -MMD -MP
 LDLIBS   := $(DEPS_LIBS) -lm -pthread
+
+# The Dreamcast: kos-c++ adds KOS's flags, includes and (when linking) libraries. KOS's libstdc++
+# leaves out std::snprintf and std::strtoull without the two C99 switches. LTO stays off.
+ifeq ($(PLATFORM),dc)
+  override CXX := kos-c++
+  ARCH     :=
+  CPPFLAGS := -D_GLIBCXX_USE_C99_STDIO=1 -D_GLIBCXX_USE_C99_STDLIB=1 -DGT3R_BUILD_CONFIG='"$(CONFIG)"' \
+    -Isrc -I$(GEN) -isystem third_party/stb -isystem third_party/sh4zam/include
+  CXXFLAGS := -std=gnu++23 $(OPT) -ffunction-sections -fdata-sections -Wall -Wno-unused-parameter -Wno-format -Wno-sign-compare -MMD -MP
+  LDLIBS   := -Wl,--gc-sections -lz -lm
+endif
 
 # ---- sources -----------------------------------------------------------------
 
 # The engine: every source under src/ except the app's (screens register
 # themselves, so the app's files go into the executable that wants them).
-ENGINE := $(sort $(shell find src -name '*.cpp' -not -path 'src/app/*'))
+ENGINE := $(sort $(shell find src -name '*.cpp' -not -path 'src/app/*' -not -path 'src/platform/dc/*'))
 APP    := $(sort $(wildcard src/app/*.cpp))
 
 # The unit tests, with the app files they test.
@@ -84,6 +102,19 @@ TEST_SRC := $(sort $(wildcard tests/*.cpp)) \
   src/app/online_lobby.cpp src/app/text_keyboard.cpp src/app/screen_touch_overlay.cpp \
   src/app/replay_timeline.cpp src/app/replay_scrubber.cpp src/app/video_export.cpp \
   src/app/suspend_probe.cpp src/app/suspend_ux.cpp
+
+# The Dreamcast (make dc): src/platform/dc and what its race needs, into a library the linker takes
+# from only what is used. Whole folders where every file builds there, else the files one by one.
+DC_DIRS := src/base src/disc src/formats src/formats/course src/formats/db src/formats/menu src/formats/model \
+  src/formats/ps2 src/formats/text src/game/data src/sim src/sim/exact src/track src/vfs
+DC_LIB_SRC := $(filter-out src/base/log_file.cpp src/formats/ps_adpcm.cpp,$(sort $(foreach d,$(DC_DIRS),$(wildcard $(d)/*.cpp)))) \
+  src/game/gt_parts.cpp src/input/virtual_pad.cpp \
+  src/race/backend.cpp src/race/car_lamp_list.cpp src/race/car_lamp_set.cpp src/race/demo_replay.cpp \
+  src/race/exact_car.cpp src/race/exact_demo.cpp src/race/exact_field.cpp src/race/exact_setup.cpp \
+  src/race/field.cpp src/race/interp.cpp src/race/net_race.cpp
+DC_SRC := $(sort $(wildcard src/platform/dc/*.cpp))
+DC_ELF := $(BUILD)/gt3r.elf
+DC_LIB := $(BUILD)/libgt3r.a
 
 # The disc tools.
 TOOL_SRC := $(sort $(wildcard tools/gt3tool/*.cpp))
@@ -110,11 +141,51 @@ APP_OBJ    := $(call obj,$(APP) $(ICON_CPP))
 TEST_OBJ   := $(call obj,$(TEST_SRC))
 TOOL_OBJ   := $(call obj,$(TOOL_SRC))
 DIFF_OBJ   := $(call obj,$(DIFF_SRC))
+DC_OBJ     := $(call obj,$(DC_SRC))
+DC_LIB_OBJ := $(call obj,$(DC_LIB_SRC) $(BUILD_INFO))
 
 # ---- rules -------------------------------------------------------------------
 
-.PHONY: all run tests check gt3tool diffharness assets clean FORCE
+.PHONY: all run tests check gt3tool diffharness assets dc dcsim clean FORCE
+ifeq ($(PLATFORM),dc)
+all: $(DC_ELF)
+else
 all: $(EXE)
+endif
+
+# make dc: sources KOS's environment and builds PLATFORM=dc; the ELF is copied beside pc/ (read as
+# /pc through dcload).
+dc:
+	@. /opt/toolchains/dc/kos/environ.sh && $(MAKE) --no-print-directory PLATFORM=dc
+	@cp build/dc/gt3r.elf gt3r.elf
+	@echo "  gt3r.elf"
+
+$(DC_LIB): $(DC_LIB_OBJ)
+	$(call say,AR,$@)
+	$(Q)rm -f $@
+	$(Q)$(KOS_AR) rcs $@ $^
+
+$(DC_ELF): $(DC_OBJ) $(DC_LIB)
+	$(call say,LINK,$@)
+	$(Q)$(CXX) $(OPT) -o $@ $(DC_OBJ) $(DC_LIB) $(LDLIBS)
+
+# make dcsim: the Dreamcast's program and sources built for this PC, malloc and new on KOS's allocator
+# (src/platform/dcsim/dcsim.c) in what the Dreamcast's RAM leaves after gt3r.elf: so make dc first.
+SIM     := build/dcsim
+SIM_LIB := $(SIM)/libgt3r.a
+SIM_END  = $(shell /opt/toolchains/dc/sh-elf/bin/sh-elf-nm gt3r.elf 2>/dev/null | awk '$$3 == "_end" { print $$1 }')
+SIM_WRAP := $(foreach f,malloc calloc realloc memalign aligned_alloc posix_memalign free,-Wl,--wrap=$(f))
+dcsim: $(SIM)/gt3r
+$(SIM_LIB): $(call obj,$(DC_LIB_SRC) $(BUILD_INFO))
+	$(call say,AR,$@)
+	$(Q)mkdir -p $(dir $@) && rm -f $@ && ar rcs $@ $^
+$(SIM)/dcsim.o: src/platform/dcsim/dcsim.c src/platform/dcsim/mallocr.inc gt3r.elf
+	$(call say,CC,$<)
+	$(Q)mkdir -p $(dir $@)
+	$(Q)$(CC) $(ARCH) -O2 -g -fno-pie -DDCSIM_HEAP_START=0x$(SIM_END)u -c -o $@ $<
+$(SIM)/gt3r: $(call obj,$(DC_SRC)) $(SIM)/dcsim.o $(SIM_LIB)
+	$(call say,LINK,$@)
+	$(Q)$(CXX) $(ARCH) -no-pie -static-libstdc++ -static-libgcc -o $@ $^ $(SIM_WRAP) -lz -lm -pthread
 
 $(EXE): $(APP_OBJ) $(ENGINE_OBJ)
 	$(call say,LINK,$@)
@@ -177,6 +248,7 @@ ASSET_DIRS := advertise cameras cars courses database demo font gadget gameconf 
 assets: $(TOOL)
 	@disc="$${DISC:-$$(ls disc/*.iso | head -n1)}"; set -e; \
 	for d in $(ASSET_DIRS); do printf '  %-6s %s\n' VOL "$$d/"; ./$(TOOL) extract "$$disc" "$$d/" pc/vol >/dev/null 2>&1 || { echo "failed: $$d/"; exit 1; }; done; \
+	./$(TOOL) pc-index "$$disc" pc/vol/index.txt $(addsuffix /,$(ASSET_DIRS)) >/dev/null 2>&1 || { echo "failed: index"; exit 1; }; \
 	printf '  %-6s %s\n' ISO CORE.GT3; ./$(TOOL) iso-file "$$disc" CORE.GT3 pc/root/CORE.GT3 >/dev/null 2>&1 || { echo "failed: CORE.GT3"; exit 1; }
 	@echo "left on the disc: stream/ (movies), bgm/ (music)"
 

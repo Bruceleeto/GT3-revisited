@@ -6,9 +6,9 @@
 
 #include "base/bytes.h"
 
+#include <cstdio>
 #include <string>
 
-struct SDL_IOStream;
 
 namespace gt3r {
 
@@ -22,7 +22,7 @@ public:
     u64 frames() const { return channels_ ? bytes_ / (2 * channels_) : 0; }
 
 private:
-    SDL_IOStream* io_ = nullptr;
+    std::FILE* io_ = nullptr;
     u32 rate_ = 0, channels_ = 0;
     u64 bytes_ = 0;
     bool failed_ = false;

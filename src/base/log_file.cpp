@@ -211,17 +211,21 @@ LogLevel level_of(SDL_LogPriority p) {
     }
 }
 
-void SDLCALL output(void* userdata, int category, SDL_LogPriority priority, const char* message) {
-    if (g_default) g_default(g_default_data, category, priority, message);
-    (void)userdata;
+// A line into the file (ours through log.h's sink, SDL's own through its output function).
+void write_line(LogLevel level, const char* message) {
     if (!message || g_crashed) return;
-    const LogLevel level = level_of(priority);
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!file_open()) return;
     const std::string text = g_redactor.apply(message);
     const std::string line = format_line(double(SDL_GetTicksNS()) / 1e9, level, text);
     const std::string out = g_limiter.feed(level, text, line);
     if (!out.empty()) append_locked(out, level >= LogLevel::Warn);
+}
+
+void SDLCALL output(void* userdata, int category, SDL_LogPriority priority, const char* message) {
+    if (g_default) g_default(g_default_data, category, priority, message);
+    (void)userdata;
+    write_line(level_of(priority), message);
 }
 
 // The home folder and, on computers, the account name (its last part). Phones, tablets and
@@ -292,6 +296,7 @@ bool open(const std::string& dir) {
         g_last_flush = SDL_GetTicks();
         SDL_GetLogOutputFunction(&g_default, &g_default_data);
         SDL_SetLogOutputFunction(output, nullptr);
+        log_set_sink(write_line);
         append_locked(header, true); // (not through the limiter: always whole)
     }
     platform::install_crash_handlers();
@@ -304,6 +309,7 @@ void close() {
     append_locked(g_limiter.finish(), false);
     append_locked("Closed normally\n", true);
     SDL_SetLogOutputFunction(g_default, g_default_data);
+    log_set_sink(nullptr);
     raw_close();
     g_path.clear();
 }

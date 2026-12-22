@@ -9,9 +9,9 @@
 
 namespace gt3r::frame_clock {
 
-// Nanoseconds: SDL_GetTicksNS, or with fixed steps a count that starts at 1 s.
+// Nanoseconds since the program started (steady clock), or with fixed steps a count that starts at 1 s.
 u64 now_ns();
-// A seed the game takes from a clock value: SDL_GetPerformanceCounter, or now_ns with fixed steps.
+// A seed the game takes from a clock value: now_ns.
 u64 counter();
 // A seed for a random generator: std::random_device, or a constant with fixed steps.
 u32 random_seed();

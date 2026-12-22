@@ -70,12 +70,6 @@ std::shared_ptr<const ex::RaceCourse> exact_course(ByteSpan course_file, const s
 // An electric mod car's motor, drivetrain and single reduction are its own (the race gives it the electric drive:
 // sim::exact::electric_drive).
 std::optional<ex::Equipment> exact_equipment(const data::CarDatabase& db, const ExactCarSource& src, std::string* error = nullptr);
-// An online player's car (game::OnlineCar, docs/dev/ONLINE.md "Cars") as a car source: a garage car with its parts and
-// settings, an arcade car with its chosen tyres (else its racing set) for the course (race::arcade_car_on's stage), a disc or
-// mod car by its label, or with its parts and settings when the lobby gave it other tyres or settings;
-// its engine condition (a garage car's) in *condition.
-ExactCarSource exact_online_source(const data::CarDatabase& db, const game::OnlineCar& c, const std::string& course,
-                                   sim::EngineCondition* condition = nullptr);
 // A car's GT Mode grid figure (gt_grid_figure, race/field.h) from its race equipment, as GT3's grids build every entry for it:
 // the showroom build with a fresh engine (sim::exact::showroom_build), the spec's mass over the power the menus show for its
 // peak (sim::exact::shown_power; `hp`: in HP, BHP or CV).

@@ -2,9 +2,12 @@
 
 #include "base/config.h"
 #include "base/file.h"
+
+#include <cerrno>
+#include <cstdio>
+#include <cstring>
 #include "base/log.h"
 
-#include <SDL3/SDL_iostream.h>
 #include <zlib.h>
 
 #include <algorithm>
@@ -501,14 +504,14 @@ static bool install_unguarded(const ZipArchive& zip, const ModArchivePlan& plan,
             if (to_lower(rel) == "mod.ini") rel = "mod.ini"; // the name the mod scan reads
             const fs::path out = dir / fs_path(rel);
             fs::create_directories(out.parent_path(), ec);
-            SDL_IOStream* io = SDL_IOFromFile(utf8(out).c_str(), "wb");
-            if (!io) return fail(error, "cannot write " + rel + ": " + SDL_GetError());
+            std::FILE* io = std::fopen(utf8(out).c_str(), "wb");
+            if (!io) return fail(error, "cannot write " + rel + ": " + std::strerror(errno));
             bool write_failed = false;
             std::string err;
             const bool ok = zip.read(
                 *e,
                 [&](const u8* p, size_t n) {
-                    if (SDL_WriteIO(io, p, n) != n) {
+                    if (std::fwrite(p, 1, n, io) != n) {
                         write_failed = true;
                         return false;
                     }
@@ -516,7 +519,7 @@ static bool install_unguarded(const ZipArchive& zip, const ModArchivePlan& plan,
                     return true;
                 },
                 &err);
-            const bool closed = SDL_CloseIO(io);
+            const bool closed = std::fclose(io) == 0;
             if (write_failed || (ok && !closed)) return fail(error, "cannot write " + rel + " (is the storage full?)");
             if (!ok) return fail(error, err);
         }

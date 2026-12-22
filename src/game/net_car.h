@@ -22,6 +22,7 @@
 #include "disc/region.h"
 #include "net/protocol.h"
 #include "sim/car_spec.h"
+#include "race/exact_setup.h"
 #include "sim/exact/params_build.h"
 
 #include <array>
@@ -319,3 +320,14 @@ bool car_meets_rules(const OnlineCar& c, const CarFacts& f, const CarRules& r, s
 bool online_car_racing_gearbox(const data::CarDatabase& db, const OnlineCar& c);
 
 } // namespace gt3r::game
+
+namespace gt3r::race {
+
+// An online player's car (game::OnlineCar, docs/dev/ONLINE.md "Cars") as a car source: a garage car with its parts and
+// settings, an arcade car with its chosen tyres (else its racing set) for the course (race::arcade_car_on's stage), a disc or
+// mod car by its label, or with its parts and settings when the lobby gave it other tyres or settings;
+// its engine condition (a garage car's) in *condition.
+ExactCarSource exact_online_source(const data::CarDatabase& db, const game::OnlineCar& c, const std::string& course,
+                                   sim::EngineCondition* condition = nullptr);
+
+} // namespace gt3r::race

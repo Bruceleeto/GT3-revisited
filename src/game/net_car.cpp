@@ -1,5 +1,7 @@
 #include "game/net_car.h"
 
+#include "sim/engine_condition.h"
+
 #include "game/data/car_database.h"
 #include "game/data/weight_class.h"
 #include "game/gt_mode.h"
@@ -469,7 +471,7 @@ std::optional<sim::CarSpec> online_car_spec(const data::CarDatabase& db, const O
     CarCondition cond;
     cond.engine_wear_m = std::isfinite(c.engine_wear_m) ? c.engine_wear_m : 0;
     cond.oil_m = std::isfinite(c.oil_m) ? c.oil_m : 0;
-    float f = GtMode::engine_factor(cond);
+    float f = sim::engine_condition_factor(cond.engine_wear_m, cond.oil_m); // GtMode::engine_factor
     for (float& t : s->engine.curve_torque) t *= f;
     return s;
 }
@@ -758,7 +760,7 @@ CarFacts online_car_facts(const data::CarDatabase& db, const GtData* gd, const O
                     if (v.parts[i]) parts[i] = v.parts[i];
     // Tuned by GT3's test (GtMode::tuned, parts only): a garage car's parts. The test never counts the tires (the tire
     // rule decides them).
-    if (c.kind == OnlineCar::Kind::Garage) f.tuned = GtMode::tuned(db, c.car, c.parts);
+    if (c.kind == OnlineCar::Kind::Garage) f.tuned = parts_tuned(db, c.car, c.parts);
     // Settings off the stock ones its parts give (the car settings rule): a garage car's, a disc or mod car's lobby settings.
     if (c.kind != OnlineCar::Kind::Arcade)
         if (std::optional<sim::CarSettings> st = online_car_settings(db, c))
@@ -847,3 +849,28 @@ bool online_car_racing_gearbox(const data::CarDatabase& db, const OnlineCar& c) 
 }
 
 } // namespace gt3r::game
+
+namespace gt3r::race {
+
+ExactCarSource exact_online_source(const data::CarDatabase& db, const game::OnlineCar& c, const std::string& course,
+                                   sim::EngineCondition* condition) {
+    using K = game::OnlineCar::Kind;
+    if (condition) *condition = {};
+    if (c.kind == K::Garage) {
+        if (condition)
+            *condition = {0, std::isfinite(c.engine_wear_m) ? c.engine_wear_m : 0.0f, std::isfinite(c.oil_m) ? c.oil_m : 0.0f};
+        return {c.car, c.parts, c.settings};
+    }
+    if (c.kind == K::Arcade)
+        if (std::optional<ArcadeCar> ac = arcade_car_on(db, c.arcade, c.tires >= 0 ? c.tires : 10, course))
+            return {ac->label, std::nullopt, std::nullopt, ac->stage};
+    // A disc or mod car with the lobby's tires or settings: its parts with those tires, and those settings.
+    if (c.tires >= 0 || c.tune)
+        if (std::optional<std::array<u64, 27>> parts = game::online_car_parts(db, c))
+            if (std::optional<sim::CarSettings> settings = game::online_car_settings(db, c)) return {c.car, parts, settings};
+    ExactCarSource s;
+    s.label = c.car;
+    return s;
+}
+
+} // namespace gt3r::race

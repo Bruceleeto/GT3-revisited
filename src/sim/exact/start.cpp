@@ -15,6 +15,7 @@
 #include "sim/exact/race_flow.h"
 #include "game/data/car_database.h"
 
+#include <memory>
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -749,12 +750,13 @@ void setup(Car& c, Record& img, Spec& spec, const StartRace& race, const StartEn
         for (u32 k = 0; k < 12; ++k) in.rules[k] = race.rules[k];
         in.condition = e.condition;
         in.physics_globals();
-        ParamImage p{};
-        convert_params(spec, in, p);
-        std::copy(p.begin(), p.end(), img.begin() + kParams);
-        Car t;
-        load_image(t, img.data());
-        c.p = t.p;
+        // (the parameter image and the car read back from it on the heap: too big for the Dreamcast's stack)
+        const auto p = std::make_unique<ParamImage>();
+        convert_params(spec, in, *p);
+        std::copy(p->begin(), p->end(), img.begin() + kParams);
+        const auto t = std::make_unique<Car>();
+        load_image(*t, img.data());
+        c.p = t->p;
     }
     const int cls = c.p.drive_class;
     driver_params(c.ai, driver_set(race, cls), toward_zero(c.behaviour));
@@ -1008,7 +1010,8 @@ StartResult start_cars(const StartRace& race_in, std::span<const StartEntry> ent
     }
     StartResult r;
     r.later.resize(entries.size());
-    for (size_t i = 0; i < entries.size(); ++i) r.records.push_back(start_car(race, entries[i], int(i), &r.later[i]));
+    r.records.resize(entries.size());
+    for (size_t i = 0; i < entries.size(); ++i) start_car(r.records[i], race, entries[i], int(i), &r.later[i]);
     std::vector<Car> cars(entries.size());
     for (size_t i = 0; i < cars.size(); ++i) {
         if (race.data) cars[i].behaviour = race.data->behaviour();
@@ -1070,15 +1073,16 @@ ElectricDrive electric_drive(const data::CarDatabase* db, const Equipment& eq) {
     return ev;
 }
 
-Record start_car(const StartRace& race, const StartEntry& e, int i, Car::Later* later) {
-    Record img{};
+void start_car(Record& img, const StartRace& race, const StartEntry& e, int i, Car::Later* later) {
+    img.fill(0);
     // 0x1EAA88: cleared; the race info and conductor; the driver object's conductor, car and AI course object.
     put32(img, 0x0, race.info);
     put32(img, 0x4, race.conductor);
     put32(img, 0xEC8, race.conductor);
     put32(img, 0xECC, e.car);
     put32(img, 0xED0, race.conductor + race.ai_course_at);
-    Car c{};
+    const auto car = std::make_unique<Car>();
+    Car& c = *car;
     if (race.data) c.behaviour = race.data->behaviour();
     const Conductor kind = race.kind;
     // Virtual 24. 0x1F3188 (races, battles, free practice): a player's entry is driven by the pad (configuration 3: by the
@@ -1204,7 +1208,6 @@ Record start_car(const StartRace& race, const StartEntry& e, int i, Car::Later* 
     wheel_spin(c);
     store_image(c, img.data());
     if (later) *later = c.later;
-    return img;
 }
 
 } // namespace gt3r::sim::exact

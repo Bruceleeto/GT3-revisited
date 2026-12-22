@@ -25,6 +25,7 @@
 #include "race/occlusion_history.h"
 #include "render/math3d.h"
 #include "render/screen_batch.h"
+#include "race/car_lamp_set.h"
 
 #include <SDL3/SDL_render.h>
 
@@ -155,21 +156,6 @@ private:
 // x 0.5 (not D or I); bar lamps (|a - b| >= 0.01) an elliptical one turned with their x axis:
 // with e the view-space x and y of that axis, v = (a - b) e + b e / |e| (v = (a, 0) for e = 0),
 // the disc through the matrix with columns halo x v and halo x b / |v| x (-v.y, v.x).
-struct CarLampRecord {
-    render::Vec3 xaxis, view_axis, pos, test;
-    float a = 0, b = 0;
-    std::array<float, 3> rgb{};
-    int exponent = 0;
-    bool fade = false; // brake list: scaled by k/4
-    bool glow = false; // tail list: drawn with the glow too, not the halo only (a mod car's [lamps] `glow 1`; never on the disc)
-};
-struct CarLampSet {
-    std::vector<CarLampRecord> head, tail, brake;
-    // `gtci` = the car file's GTCI block.
-    static CarLampSet parse(ByteSpan gtci);
-    bool empty() const { return head.empty() && tail.empty() && brake.empty(); }
-};
-
 class CarLampGlows {
 public:
     // `env0` = slot 32, `flare` = race/flare.bin (empty: a procedural stand-in sprite). `gpu`: the

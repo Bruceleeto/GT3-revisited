@@ -1005,12 +1005,12 @@ bool edge_differs(const scene::Texture& t, int axis, float bound, bool upper, fl
     // Pictures packed into a texture start and stop on whole texels (the billboards: texel 192 of
     // 256); a face that ends inside a continuous picture ends anywhere.
     if (std::fabs(e - std::round(e)) > 1.0f / 16.0f) return false;
-    const s32 in = std::clamp(upper ? s32(std::ceil(e - 1e-3f)) - 1 : s32(std::floor(e + 1e-3f)), 0, n - 1);
+    const s32 in = std::clamp<s32>(upper ? s32(std::ceil(e - 1e-3f)) - 1 : s32(std::floor(e + 1e-3f)), 0, n - 1);
     const s32 out = upper ? in + 1 : in - 1;
     if (out < 0 || out >= n) return false;
     s32 r0 = 0, r1 = m - 1;
     if (other_lo >= 0.0f && other_hi <= 1.0f)
-        r0 = std::clamp(s32(std::floor(other_lo * float(m))), 0, m - 1),
+        r0 = std::clamp<s32>(s32(std::floor(other_lo * float(m))), 0, m - 1),
         r1 = std::clamp(s32(std::ceil(other_hi * float(m))) - 1, r0, m - 1);
     auto texel = [&](s32 a, s32 b) { return axis == 0 ? t.rgba[size_t(b) * size_t(w) + size_t(a)] : t.rgba[size_t(a) * size_t(w) + size_t(b)]; };
     u64 sum = 0;

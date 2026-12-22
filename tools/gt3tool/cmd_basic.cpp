@@ -60,6 +60,13 @@ int cmd_extract(Disc& disc, const Args& a) {
     return 0;
 }
 
+// pc/vol/index.txt for make assets: the disc's identity, then the files under the given folders.
+int cmd_pc_index(Disc& disc, const Args& a) {
+    const std::vector<std::string> prefixes(a.begin() + 1, a.end());
+    const std::string text = disc.volume().folder_index(prefixes);
+    return save(a[0], ByteSpan(reinterpret_cast<const u8*>(text.data()), text.size())) ? 0 : 1;
+}
+
 // A file of the disc's own file system (beside GT3.VOL), as it is.
 int cmd_iso_file(Disc& disc, const Args& a) {
     const std::optional<Iso9660::Entry> e = disc.iso().find(a[0]);
@@ -128,6 +135,8 @@ GT3TOOL_COMMAND(info, "info", "", "identify the disc", 0, cmd_info);
 GT3TOOL_COMMAND(ls, "ls", "[dir]", "list GT3.VOL contents", 0, cmd_ls);
 GT3TOOL_COMMAND(extract, "extract", "<prefix> <outdir>", "extract VOL files under prefix (decompressed)", 2,
                 cmd_extract);
+GT3TOOL_COMMAND(pc_index, "pc-index", "<out> <prefix>...", "write pc/vol/index.txt for the given VOL folders", 2,
+                cmd_pc_index);
 GT3TOOL_COMMAND(iso_file, "iso-file", "<name> <out>", "copy a file of the disc's file system (e.g. CORE.GT3)", 2,
                 cmd_iso_file);
 #ifdef GT3R_PROGRAM_TOOLS

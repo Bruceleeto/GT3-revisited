@@ -455,10 +455,10 @@ RaceRecord RaceRecord::of(const RaceSetup& s, std::string course_label) {
 
 std::vector<u8> run_recording_of(const RaceRecord& r) {
     if (!r.run_recording.empty()) return r.run_recording;
-    SoloRecorders s(false);
-    for (u32 t = 0; t < r.frames; ++t) s.player_frame(r.pad(0, t));
-    s.end();
-    return s.run_recording();
+    auto s = std::make_unique<SoloRecorders>(false); // (24 KB: not on the stack)
+    for (u32 t = 0; t < r.frames; ++t) s->player_frame(r.pad(0, t));
+    s->end();
+    return s->run_recording();
 }
 
 void RaceRecord::add_change(RaceChange c) {

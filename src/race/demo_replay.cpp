@@ -104,7 +104,7 @@ std::optional<DemoReplay> DemoReplay::parse(ByteSpan file, std::string* error) {
     for (u32 f = 1; f < total; ++f) {
         s32 cur = st[kSteer], p = prev_steer;
         prev_steer = cur;
-        if (std::abs(cur) >= 16) st[kSteer] = std::clamp(2 * cur - p, -0x1000, 0x1000);
+        if (std::abs(cur) >= 16) st[kSteer] = std::clamp<s32>(2 * cur - p, -0x1000, 0x1000);
         if (run) {
             --run;
         } else {

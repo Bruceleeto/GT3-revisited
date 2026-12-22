@@ -2,20 +2,17 @@
 
 #include "base/reader.h"
 
+#include <cstdio>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
 
-struct SDL_IOStream;
-
 namespace gt3r {
 
-// Random-access read-only file. Backed by SDL_IOStream so that Android
-// content:// URIs (from the system file picker) work the same as desktop
-// paths. Reads are serialized so one handle can be shared between the main
-// thread and the audio streaming thread.
+// Random-access read-only file (stdio). Reads are serialized so one handle can be shared
+// between the main thread and the audio streaming thread.
 class File : public Reader {
 public:
     static std::unique_ptr<File> open(const std::string& path);
@@ -29,8 +26,8 @@ public:
     using Reader::read_at;
 
 private:
-    File(SDL_IOStream* io, std::string path, u64 size);
-    SDL_IOStream* io_;
+    File(std::FILE* f, std::string path, u64 size);
+    std::FILE* f_;
     std::string path_;
     u64 size_;
     std::mutex mutex_;
@@ -40,21 +37,17 @@ private:
 std::optional<Bytes> read_host_file(const std::string& path);
 bool write_host_file(const std::string& path, ByteSpan data);
 // A host file opened for writing from its start (created, or emptied), for one written in parts
-// (the video export's frames); also a picked Android folder's. Null when it cannot be; the caller
-// closes it (SDL_CloseIO).
-SDL_IOStream* host_open_write(const std::string& path);
-// Opened to read and write, emptied ("w+b"; Android's picked folders too: SDL opens their
-// content:// URIs "rwt"), for writers that seek and read back (MediaMuxer's file descriptor).
-SDL_IOStream* host_open_read_write(const std::string& path);
+// (the video export's frames). Null when it cannot be; the caller closes it (std::fclose).
+std::FILE* host_open_write(const std::string& path);
+// Opened to read and write, emptied ("w+b"), for writers that seek and read back.
+std::FILE* host_open_read_write(const std::string& path);
 
 // Last modification time of a host file (seconds since 1970), nullopt if missing.
 std::optional<s64> host_file_mtime(const std::string& path);
 bool host_path_exists(const std::string& path);
 bool host_is_directory(const std::string& path);
 
-// Folders and files of the save folder (game/save_folder.h). These and the functions above
-// also take the paths of a folder picked on Android (platform/document_tree.h); failures set
-// SDL_GetError().
+// Folders and files of the save folder (game/save_folder.h). Failures set errno.
 struct HostDirEntry {
     std::string name;
     bool dir = false;

@@ -7,6 +7,9 @@ namespace gt3r {
 enum class LogLevel { Debug, Info, Warn, Error };
 
 void log_set_level(LogLevel level);
+// Every line logged also goes to the sink when there is one (base/log_file.h: the log file).
+using LogSink = void (*)(LogLevel level, const char* text);
+void log_set_sink(LogSink sink);
 void log_message(LogLevel level, const char* fmt, ...)
 #if defined(__MINGW32__) // MinGW's libstdc++ uses its C99 printf: %zu is fine
     __attribute__((format(gnu_printf, 2, 3)))

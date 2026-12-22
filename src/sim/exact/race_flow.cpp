@@ -34,10 +34,10 @@ RaceEvent race_event(s32 type, s32 word, s32 prio) {
     e.type = type, e.car = word, e.arg = prio;
     return e;
 }
-RecorderEvent recorder_event(RecorderEvent::Kind kind, int car, u32 time = 0) {
-    RecorderEvent e;
+// (built in place: an event holds a Snapshot, a whole Car, too big for the stack on the Dreamcast)
+void add_recorder_event(std::vector<RecorderEvent>& to, RecorderEvent::Kind kind, int car, u32 time = 0) {
+    RecorderEvent& e = to.emplace_back();
     e.kind = kind, e.car = car, e.time = time;
-    return e;
 }
 
 // The conductor's virtual 5: the mode records the player (time trial, free run, licence, machine test); with 0x1E08C8: a pad
@@ -201,14 +201,13 @@ void logger_start(std::span<Car> cars, int i, s32 k, u32 sub, F frac, const Race
 }
 // 0x1F1348: car i's lap start into the free run's lap recording (its header) and the recording restarted.
 void lap_start(std::span<Car> cars, int i, s32 sub, F frac, const RaceFlowInputs& in, RaceFlow& flow, const RaceFlowHooks& hooks) {
-    RecorderEvent e;
+    RecorderEvent& e = flow.recorder.emplace_back(); // (in place: see add_recorder_event)
     e.kind = RecorderEvent::lap_start, e.car = i;
     e.snapshot.car = snapshot_car(cars, i);
     if (hooks.save_body) hooks.save_body(cars[size_t(i)].index, e.snapshot);
     e.snapshot.sub = u8(sub);
     e.snapshot.frac = frac;
     e.snapshot.phase = u8((flow.clock + u32(clock_step(in))) % 3);
-    flow.recorder.push_back(std::move(e));
 }
 // The ghost's playback's lap start (0x1F5188 of its +0xC4), none while it is empty (+0x140).
 const Snapshot* ghost_start(const RaceFlowInputs& in) { return in.recorder.ghost ? in.recorder.ghost_start : nullptr; }
@@ -233,12 +232,11 @@ void ghost_restart(std::span<Car> cars, s32 laps, F frac, const Snapshot* ghost,
     restore(g.index < cars.size() ? cars[g.index] : g, s, flow.clock);
     if (hooks.restore_body) hooks.restore_body(g.index, s);
     g.laps = s16(laps);
-    RecorderEvent e;
+    RecorderEvent& e = flow.recorder.emplace_back(); // (in place: see add_recorder_event)
     e.kind = RecorderEvent::ghost_restart, e.car = 1, e.time = u32(laps);
     F f = frac - s.frac;
     const bool behind = f < kZero;
     e.extra = behind && !in.logger && g.index == 1;
-    flow.recorder.push_back(std::move(e));
     if (behind) {
         if (flow.recorder.back().extra && hooks.ghost_step) hooks.ghost_step();
         f = f + kOne;
@@ -419,7 +417,7 @@ SoloRecorders::SoloRecorders(bool fr, bool l) : pool0(kRecordPool), pool1(kRecor
     player.mode = 0, player.bind_pool(0);
     lap.mode = 2, lap.bind_pool(1), lap.bind_store(1);
     best.mode = 2, best.bind_pool(1), best.bind_store(2);
-    snapshot[2] = Snapshot{}, snapshot[2].time = kNoTime; // (cleared, "no time": in the memory too)
+    snapshot[2].time = kNoTime; // ("no time": in the memory too; the snapshot itself is new)
     for (u32 k = 0; k < 4; ++k) pool1[best.store + 0x10 + k] = u8(kNoTime >> (8 * k));
     ghost.mode = 0, ghost.bind_pool(1);
     if (free_run) ghost.mode = 2; // RaceFreeRun's devices
@@ -801,15 +799,15 @@ void race_mode_lap(std::span<Car> cars, std::span<const s32> order, int i, s32 l
         if (i == 0) {
             const Snapshot* ghost = ghost_start(in);
             if (in.flow == 0) {
-                flow.recorder.push_back(recorder_event(RecorderEvent::close, 0));
+                add_recorder_event(flow.recorder, RecorderEvent::close, 0);
                 if (in.recorder.lap_ok) {
-                    flow.recorder.push_back(recorder_event(RecorderEvent::lap, 0, lap));
+                    add_recorder_event(flow.recorder, RecorderEvent::lap, 0, lap);
                     if (lap < in.recorder.best) {
-                        flow.recorder.push_back(recorder_event(RecorderEvent::best, 0, lap));
+                        add_recorder_event(flow.recorder, RecorderEvent::best, 0, lap);
                         flow.record = 1;
                         if (!in.recorder.ghost || lap < in.recorder.ghost_time) {
                             flow.ghost = 1;
-                            flow.recorder.push_back(recorder_event(RecorderEvent::ghost, 0, lap));
+                            add_recorder_event(flow.recorder, RecorderEvent::ghost, 0, lap);
                             if (in.recorder.ghost_option) ghost = in.recorder.lap_start; // the lap just kept, at once
                         }
                     }
