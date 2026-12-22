@@ -33,7 +33,7 @@ dc_course* car_model(const std::string& model) {
     auto [it, fresh] = g_cars.emplace(model, nullptr);
     if (fresh) {
         const std::string path = gt3r::platform::dc_root() + "car/" + model + ".dcm";
-        if (!(it->second = dc_course_load(path.c_str()))) std::printf("race view: %s not loaded\n", path.c_str());
+        if (!(it->second = dc_car_load(path.c_str()))) std::printf("race view: %s not loaded\n", path.c_str());
     }
     return it->second;
 }
@@ -100,5 +100,5 @@ extern "C" void dc_race_view_done(void) {
     if (!g_pending) return;
     g_pending = false;
     dc_prof_counts& k = dc_prof_count;
-    k.verts_3d += g_stats.verts, k.verts_fast += g_stats.fast, k.strips += g_stats.strips, k.groups += g_stats.groups;
+    k.verts_3d += g_stats.verts, k.verts_fast += g_stats.fast, k.points += g_stats.points, k.strips += g_stats.strips, k.groups += g_stats.groups;
 }

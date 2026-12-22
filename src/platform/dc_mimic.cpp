@@ -50,7 +50,7 @@ static std::map<std::string, std::vector<char>> held;
 void dc_release_drawn() { held.clear(); }
 void dc_hold_drawn(const std::string& course, const std::vector<std::string>& cars) {
     if (!dc_paths()) return;
-    auto hold = [](const std::string& path) {
+    auto hold = [](const std::string& path, bool car) {
         if (held.count(path)) return;
         std::FILE* f = std::fopen(path.c_str(), "rb");
         if (!f) return;
@@ -64,18 +64,19 @@ void dc_hold_drawn(const std::string& course, const std::vector<std::string>& ca
         const size_t extra = h.nprobes * sizeof(dcm_probe) + h.nmats * sizeof(dcm_material) + h.vis;
         bytes += extra + h.ntex * 20;
         ok = ok && !std::fseek(f, long(extra), SEEK_CUR);
-        for (int k = 0; ok && k < DCM_SETS; ++k) { // (dc_render.cpp's Set: groups, their grids and list bits, strips, 12-byte vertices, normals)
+        for (int k = 0; ok && k < DCM_SETS; ++k) { // (dc_render.cpp's Set: groups, their grids and list bits, strips, 12-byte vertices, normals;
+            // a car's: 6-byte corners and some 0.68 10-byte points each, its strips' blocks)
             dcm_set n;
             if (!(ok = std::fread(&n, sizeof n, 1, f) == 1)) break;
-            bytes += n.ngroups * (sizeof(dcm_group) + 21) + n.nstrips * sizeof(dcm_strip) + size_t(n.nverts) * (n.normals ? 16 : 12);
+            bytes += n.ngroups * (sizeof(dcm_group) + 21) + n.nstrips * (sizeof(dcm_strip) + (car ? 2 : 0)) + size_t(n.nverts) * (car ? 13 : n.normals ? 16 : 12);
             ok = !std::fseek(f, long(n.ngroups * sizeof(dcm_group) + n.nstrips * sizeof(dcm_strip) + n.nverts * (sizeof(dcm_vert) + (n.normals ? 4 : 0))), SEEK_CUR);
         }
         std::fclose(f);
         std::fprintf(stderr, "dc heap: %s drawn from %zu KB\n", path.c_str(), bytes >> 10);
         held[path].resize(bytes);
     };
-    hold(dc_root() + "crs/" + course + ".dcm");
-    for (const std::string& c : cars) hold(dc_root() + "car/" + c + ".dcm");
+    hold(dc_root() + "crs/" + course + ".dcm", false);
+    for (const std::string& c : cars) hold(dc_root() + "car/" + c + ".dcm", true);
 }
 #endif
 

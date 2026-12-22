@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <malloc.h>
 #include <vector>
 
 namespace {
@@ -58,7 +59,30 @@ struct Set {
     uint8_t any;      // all the groups' together
     uint8_t* seen;    // per group: how much of it is in view (SEEN..), a course's from the frame's first list to its last
     int8_t (*normal)[4]; // per vertex, for the strips coloured as they are drawn; null: none
+    // a car's (dc_car_load), in place of v, colour and normal:
+    struct Point* point;
+    struct Corner* corner; // per vertex of the strips
+    struct Block* block;
+    uint16_t* block_of; // per strip
 };
+
+// A car's points: its strips share many, and its reflections are drawn over its paint. A block is a run of a list's strips
+// of one kind, mode and material with the points they use, each worked out once a pass, then the strips sent from those:
+// no more points than the cache holds as worked out (Cv).
+struct Point {
+    uint16_t p[3];  // as Pv's
+    uint8_t c[4];   // DCM_PRELIT, DCM_SHADE: its colour (b g r a); else its normal in 1/127, and alpha
+};
+struct Corner {
+    int16_t uv[2];  // as Pv's; DCM_REFLECT: [0] how much it mirrors, 0..255
+    uint16_t point; // of its block; LAST: its strip ends here
+};
+struct Block {
+    uint32_t first;
+    uint16_t n, mat;
+    uint8_t kind, mode;
+};
+constexpr unsigned BLOCK = 256;
 
 // The group's vertices packed. Positions on a 1/256 m grid that every group shares (so a corner two groups have packs
 // the same in both: no cracks), coarser for a group too big for 16 bits; texture coordinates in a power-of-two step that
@@ -153,6 +177,98 @@ extern "C" int dc_render_init(void) {
 
 namespace {
 bool read_all(FILE* f, void* p, size_t n) { return !n || std::fread(p, 1, n, f) == n; }
+
+struct Cv { // the camera's x and y times the focal length, and its depth
+    float x, y, z, u, v;
+    uint32_t argb;
+    uint32_t oc; // outcodes: 1 left, 2 right, 4 top, 8 bottom, 16 near, 32 past the guard band
+    uint32_t pad; // (a cache line)
+};
+
+Cv* g_points; // the block being drawn, worked out: room for the largest
+unsigned g_points_room;
+
+int kind_of(uint8_t flags) {
+    return flags & DCM_STRIP_BLEND ? (flags & DCM_STRIP_SUM ? SUM : flags & DCM_STRIP_ADDITIVE ? ADD : TR) : flags & DCM_STRIP_ALPHA_TEST ? PT : OP;
+}
+
+template <class T> bool keep(T*& to, const std::vector<T>& v) {
+    if (!(to = static_cast<T*>(std::malloc(v.size() * sizeof(T) + 1)))) return false;
+    if (!v.empty()) std::memcpy(static_cast<void*>(to), v.data(), v.size() * sizeof(T));
+    return true;
+}
+
+// A car's set made into points, corners and blocks from its vertices, which go.
+bool make_blocks(Set& d) {
+    std::vector<Point> points;
+    std::vector<Corner> corners(d.n.nverts);
+    std::vector<Block> blocks;
+    std::vector<uint16_t> of(d.n.nstrips);
+    constexpr unsigned SLOTS = 1024;
+    std::vector<uint16_t> slot(SLOTS); // the open block's points by their hash, 0xffff none
+    unsigned most = 0;
+    for (unsigned gi = 0; gi < d.n.ngroups; ++gi)
+        for (int list = OP; list <= TR; ++list) {
+            bool open = false;
+            const dcm_group& g = d.g[gi];
+            for (uint32_t si = g.first_strip, at = g.first_vert; si < g.first_strip + g.nstrips; at += d.s[si++].len) {
+                const dcm_strip& s = d.s[si];
+                const int kind = kind_of(s.flags);
+                if (std::min(kind, int(TR)) != list) continue;
+                const bool plain = s.mode == DCM_PRELIT || s.mode == DCM_SHADE;
+                if (!plain && !d.normal) return false;
+                for (int go = 0;; ++go) {
+                    if (!open || go || blocks.back().kind != kind || blocks.back().mode != s.mode || blocks.back().mat != s.mat) {
+                        blocks.push_back({uint32_t(points.size()), 0, s.mat, uint8_t(kind), s.mode});
+                        std::fill(slot.begin(), slot.end(), uint16_t(0xffff));
+                        open = true;
+                    }
+                    Block& b = blocks.back();
+                    const size_t before = points.size();
+                    for (uint32_t i = at; i < at + s.len; ++i) {
+                        const Pv& v = d.v[i];
+                        const uint32_t argb = d.colour[v.colour & (LAST - 1)];
+                        Point p{{v.p[0], v.p[1], v.p[2]}, {uint8_t(argb), uint8_t(argb >> 8), uint8_t(argb >> 16), uint8_t(argb >> 24)}};
+                        if (!plain)
+                            for (int k = 0; k < 3; ++k) p.c[k] = uint8_t(d.normal[i][k]);
+                        corners[i] = {{v.uv[0], v.uv[1]}, uint16_t(v.colour & LAST)};
+                        if (s.mode == DCM_REFLECT) { // (its colour is a grey)
+                            corners[i].uv[0] = int16_t(((argb & 255) * (argb >> 24) + 127) / 255), corners[i].uv[1] = 0;
+                            p.c[3] = 255;
+                        }
+                        uint32_t h = 0;
+                        for (int k = 0; k < 3; ++k) h = h * 31 + p.p[k];
+                        for (uint8_t c : p.c) h = h * 31 + c;
+                        for (h ^= h >> 10;; ++h) {
+                            uint16_t& e = slot[h % SLOTS];
+                            if (e == 0xffff) {
+                                e = uint16_t(points.size() - b.first);
+                                points.push_back(p);
+                            } else if (std::memcmp(&points[b.first + e], &p, sizeof p) != 0) continue;
+                            corners[i].point |= e;
+                            break;
+                        }
+                        if (points.size() - b.first >= SLOTS - 1) return false; // (a strip of a thousand points: no car has)
+                    }
+                    if (points.size() - b.first <= BLOCK || before == b.first) break;
+                    points.resize(before); // full: the strip starts the next one
+                }
+                Block& b = blocks.back();
+                b.n = uint16_t(points.size() - b.first);
+                most = std::max(most, unsigned(b.n));
+                of[si] = uint16_t(blocks.size() - 1);
+            }
+        }
+    std::free(d.v), std::free(d.normal), std::free(d.colour);
+    d.v = nullptr, d.normal = nullptr, d.colour = nullptr;
+    if (most > g_points_room) {
+        std::free(g_points);
+        g_points_room = 0;
+        if (!(g_points = static_cast<Cv*>(memalign(32, most * sizeof(Cv))))) return false;
+        g_points_room = most;
+    }
+    return blocks.size() < 65536 && keep(d.point, points) && keep(d.corner, corners) && keep(d.block, blocks) && keep(d.block_of, of);
+}
 } // namespace
 
 extern "C" void dc_course_free(dc_course* c) {
@@ -161,11 +277,12 @@ extern "C" void dc_course_free(dc_course* c) {
         if (c->tex[i].vram) pvr_mem_free(c->tex[i].vram);
     std::free(c->tex), std::free(c->probe), std::free(c->mat), std::free(c->vis);
     for (Set& s : c->set)
-        std::free(s.g), std::free(s.s), std::free(s.v), std::free(s.grid), std::free(s.colour), std::free(s.lists), std::free(s.seen), std::free(s.normal);
+        std::free(s.g), std::free(s.s), std::free(s.v), std::free(s.grid), std::free(s.colour), std::free(s.lists), std::free(s.seen), std::free(s.normal),
+            std::free(s.point), std::free(s.corner), std::free(s.block), std::free(s.block_of);
     std::free(c);
 }
 
-extern "C" dc_course* dc_course_load(const char* path) {
+static dc_course* load(const char* path, bool car) {
     FILE* f = std::fopen(path, "rb");
     dc_course* c = f ? static_cast<dc_course*>(std::calloc(1, sizeof(dc_course))) : nullptr;
     uint8_t* dt = nullptr;
@@ -265,6 +382,7 @@ extern "C" dc_course* dc_course_load(const char* path) {
                 d.v[at - 1].colour |= LAST;
                 d.lists[gi] |= uint8_t(1u << (fl & DCM_STRIP_BLEND ? TR : fl & DCM_STRIP_ALPHA_TEST ? PT : OP));
             }
+        if (car && !make_blocks(d)) goto fail;
     }
     std::fclose(f);
     return c;
@@ -275,15 +393,12 @@ fail:
     return nullptr;
 }
 
+extern "C" dc_course* dc_course_load(const char* path) { return load(path, false); }
+extern "C" dc_course* dc_car_load(const char* path) { return load(path, true); }
+
 // ---- drawing ---------------------------------------------------------------------------------------------------------
 
 namespace {
-
-struct Cv { // the camera's x and y times the focal length, and its depth
-    float x, y, z, u, v;
-    uint32_t argb;
-    uint32_t oc; // outcodes: 1 left, 2 right, 4 top, 8 bottom, 16 near, 32 past the guard band
-};
 
 float depth_scale, focal, cx = 320, cy = 240;
 float fog_most, fog_near; // the most fog, and its distance over the depth's scale; none: 0
@@ -303,8 +418,8 @@ void header(const Tex* t, int kind, bool cull) { // `t` null: untextured
 }
 
 uint32_t scaled(uint32_t argb, float k) {
-    return uint32_t(float(argb >> 24) * k) << 24 | uint32_t(float(argb >> 16 & 255) * k) << 16 |
-           uint32_t(float(argb >> 8 & 255) * k) << 8 | uint32_t(float(argb & 255) * k);
+    return uint32_t(int(float(argb >> 24) * k)) << 24 | uint32_t(int(float(argb >> 16 & 255) * k)) << 16 |
+           uint32_t(int(float(argb >> 8 & 255) * k)) << 8 | uint32_t(int(float(argb & 255) * k));
 }
 
 // A vertex on the screen, straight into the store queue.
@@ -361,7 +476,7 @@ void send_run_packed(const Pv* v, unsigned n, const uint32_t* colour, float uvs,
 Cv lerp(const Cv& a, const Cv& b) {
     const float t = (kNear - a.z) / (b.z - a.z);
     return {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, kNear, a.u + (b.u - a.u) * t, a.v + (b.v - a.v) * t,
-            t < 0.5f ? a.argb : b.argb, 0};
+            t < 0.5f ? a.argb : b.argb, 0, 0};
 }
 
 // A triangle clipped against the near plane, as a 3 or 4 vertex strip.
@@ -457,10 +572,6 @@ uint32_t transform(const Pv* v, int n, Cv* o, const uint32_t* colour, float uvs,
     return all | some << 16;
 }
 
-int kind_of(uint8_t flags) {
-    return flags & DCM_STRIP_BLEND ? (flags & DCM_STRIP_SUM ? SUM : flags & DCM_STRIP_ADDITIVE ? ADD : TR) : flags & DCM_STRIP_ALPHA_TEST ? PT : OP;
-}
-
 // What the strips coloured as they are drawn need (dcm.h's modes), in the frame of the set's model.
 struct Look {
     float eye[3], above[3];       // the eye, and the sheen's viewer 2 m above it
@@ -483,7 +594,7 @@ struct World { // the frame's camera and course
 
 inline float dot3(const float* a, const float* b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
 inline float pos(float v) { return 0.5f * (v + std::fabs(v)); }
-inline uint32_t byte(float v) { return v >= 255 ? 255u : uint32_t(v); }
+inline uint32_t byte(float v) { return v >= 255 ? 255u : uint32_t(int(v)); } // (int: one ftrc; unsigned is a branch more)
 inline uint32_t pack(uint32_t a, float r, float g, float b) { return a << 24 | byte(r) << 16 | byte(g) << 8 | byte(b); }
 
 // x^p for the VU programs' exponents
@@ -538,29 +649,11 @@ void mix(Paint& o, const dcm_material& mt, const Look& k) {
 
 inline float dot(const float* a, float x, float y, float z) { return shz_dot6f(a[0], a[1], a[2], x, y, z); }
 
-void light_strip(Cv* o, const int8_t (*nb)[4], int n, const Paint& p) {
-    for (int i = 0; i < n; ++i, ++o, ++nb) {
-        const float x = float((*nb)[0]), y = float((*nb)[1]), z = float((*nb)[2]);
-        float r = p.base[0], g = p.base[1], b = p.base[2];
-        for (int q = 0; q < p.lights; ++q) {
-            const float d = dot(p.dir[q], x, y, z);
-            if (d > 0) r += p.kd[q][0] * d, g += p.kd[q][1] * d, b += p.kd[q][2] * d;
-            if (!p.specular) continue;
-            float h = dot(p.half[q], x, y, z);
-            if (h <= 0) continue;
-            h = power(h, p.shine);
-            r += p.ks[q][0] * h, g += p.ks[q][1] * h, b += p.ks[q][2] * h;
-        }
-        o->argb = pack(o->argb >> 24, pos(r), pos(g), pos(b)); // (a light may be negative)
-    }
-}
-
-// A strip's colours (and texture coordinates) by its mode: `p` its vertices' places, `nb` their normals. Zero: no light on it.
+// A course's strip that shines: its colours (and texture coordinates) by its mode: `p` its vertices' places, `nb` their normals. Zero: no light on it.
 uint32_t colour_strip(Cv* sv, const Pv* v, const Grid& gr, const int8_t (*nb)[4], int n, const dcm_strip& s, const Paint& paint,
                       const Look& k) {
     constexpr float unit = 1.0f / 127;
     const dcm_material& mt = *paint.mt;
-    if (s.mode == DCM_LIT) return light_strip(sv, nb, n, paint), ~0u;
     // chunk kind 3's frame: turned 45 degrees about y, or 225 (view3d.cpp)
     float turn = 1, pano_u = 0.75f;
     if (s.mode == DCM_PANORAMA) {
@@ -603,20 +696,8 @@ uint32_t colour_strip(Cv* sv, const Pv* v, const Grid& gr, const int8_t (*nb)[4]
             continue;
         }
         const float e[3] = {dot(k.x, r[0], r[1], r[2]), dot(k.y, r[0], r[1], r[2]), dot(k.z, r[0], r[1], r[2])};
-        if (s.mode == DCM_SPHERE) {
-            const float m = 0.5f * shz_inv_sqrtf(e[0] * e[0] + e[1] * e[1] + (e[2] + 1) * (e[2] + 1) + 1e-12f);
-            o.u = 0.5f + e[0] * m, o.v = 0.5f - e[1] * m;
-            continue;
-        }
-        // DCM_REFLECT: GT3 reads its map with the angle from the eye squeezed (sin half of it x 0.9) and tilted 15 degrees
-        // up; the result's place on the map (dcm_probe)
-        const float s2 = 0.405f * (1 - e[2]), c2 = 0.5f * (1 + e[2]) + 1e-4f, g = 0.9f * (1 - s2) * shz_inv_sqrtf((1 - s2) * c2);
-        const float ex = e[0] * g, ey = e[1] * g, ez = 1 - 2 * s2, ty = 0.966f * ey + 0.259f * ez, tz = 0.966f * ez - 0.259f * ey;
-        float t[3];
-        for (int j = 0; j < 3; ++j) t[j] = W.x[j] * ex + W.y[j] * ty + W.z[j] * tz;
-        const float h = DCM_ENV_SCALE * shz_invf_fsrra(0.05f + pos(0.95f + t[1])), px = t[0] * h, pz = t[2] * h, far2 = px * px + pz * pz;
-        const float rim = far2 > 0.96f ? 0.98f * shz_inv_sqrtf(far2) : 1.0f;
-        o.u = 0.5f + 0.5f * rim * px, o.v = 0.5f + 0.5f * rim * pz;
+        const float m = 0.5f * shz_inv_sqrtf(e[0] * e[0] + e[1] * e[1] + (e[2] + 1) * (e[2] + 1) + 1e-12f); // DCM_SPHERE
+        o.u = 0.5f + e[0] * m, o.v = 0.5f - e[1] * m;
     }
     return lit;
 }
@@ -714,8 +795,7 @@ void draw_set(const dc_course* c, const Set& d, const float m[12], int list, boo
                 continue;
             }
             if (s.mode != DCM_PRELIT && !look) continue;
-            if (s.mode != DCM_PRELIT && s.mode != DCM_SHADE && (!nb || s.mat >= c->nmats)) continue;
-            if (s.mode == DCM_REFLECT && !(look->reflection > 0 && (look->map[0] || look->map[1]))) continue;
+            if (s.mode != DCM_PRELIT && (s.mode < DCM_SHEEN || s.mode == DCM_REFLECT || s.mode == DCM_SHADE || !nb || s.mat >= c->nmats)) continue; // (a car's)
             if (buf.size() < n) buf.resize(n);
             Cv* const strip = buf.data();
             if (loaded != 1) load_matrix(m, &gr), loaded = 1;
@@ -725,24 +805,9 @@ void draw_set(const dc_course* c, const Set& d, const float m[12], int list, boo
                 if (codes >> 16) send_strip(strip, int(n), fogged);
                 else st->strips++, send_run(strip, int(n), fogged);
             };
-            if (s.mode == DCM_SHADE) {
-                for (unsigned i = 0; i < n; ++i)
-                    strip[i].argb = pack(byte(float(strip[i].argb >> 24) * look->shade[3]), look->shade[0], look->shade[1], look->shade[2]);
-            } else if (s.mode != DCM_PRELIT) {
+            if (s.mode != DCM_PRELIT) {
                 if (paint.mt != &c->mat[s.mat]) mix(paint, c->mat[s.mat], *look);
                 if (!colour_strip(strip, v, gr, nb, int(n), s, paint, *look) && kind >= ADD) continue; // (adds nothing)
-            }
-            if (s.mode == DCM_REFLECT) { // once a map, each its share
-                float had = 1;
-                for (int q = 0; q < 2; ++q) {
-                    const float share = look->map_share[q] * look->reflection;
-                    if (!look->map[q] || share <= 0) continue;
-                    for (unsigned i = 0; i < n; ++i) strip[i].argb = 0xff000000u | scaled(strip[i].argb, share / had);
-                    had = share;
-                    header(look->map[q], kind, cull);
-                    send();
-                }
-                continue;
             }
             if (flat) {
                 for (unsigned j = 0; j < n; ++j) {
@@ -754,6 +819,234 @@ void draw_set(const dc_course* c, const Set& d, const float m[12], int list, boo
             }
             header(t, kind, cull);
             send();
+        }
+    }
+}
+
+// ---- a car: its points worked out a block at a time ----------------------------------------------------------------------
+
+// Where the points are: on the screen (the matrix unit with screen_matrix), the fog's alpha as `oc`; or with `cut`, some may
+// be behind the near plane, the camera's (load_matrix) and their outcodes.
+void place_points(const Point* v, unsigned n, Cv* o, bool cut, bool fogged) {
+    const float ds = depth_scale;
+    if (cut) {
+        for (const Point* const end = v + n; v != end; ++v, ++o) {
+            const shz_vec3_t p = shz_xmtrx_transform_point3(shz_vec3_init(float(v->p[0]), float(v->p[1]), float(v->p[2])));
+            o->x = p.x, o->y = p.y, o->z = p.z, o->oc = outcode(p);
+        }
+        return;
+    }
+    for (const Point* const end = v + n; v != end; ++v, ++o) {
+        __builtin_prefetch(v + 6);
+        const shz_vec4_t p = shz_xmtrx_transform_vec4(shz_vec4_init(float(v->p[0]), float(v->p[1]), float(v->p[2]), 1));
+        const float iz = shz_invf_fsrra(p.w);
+        o->x = p.y * iz, o->y = p.z * iz, o->z = iz * ds, o->oc = 0;
+        if (fogged && p.x > 0) o->oc = uint32_t(int(p.x * iz)) << 24;
+    }
+}
+
+inline float normal(const Point& v, int k) { return float(int8_t(v.c[k])); }
+
+void light_points(const Point* v, unsigned n, Cv* o, const Paint& p) {
+    for (const Point* const end = v + n; v != end; ++v, ++o) {
+        const float x = normal(*v, 0), y = normal(*v, 1), z = normal(*v, 2);
+        float r = p.base[0], g = p.base[1], b = p.base[2];
+        for (int q = 0; q < p.lights; ++q) {
+            const float d = dot(p.dir[q], x, y, z);
+            if (d > 0) r += p.kd[q][0] * d, g += p.kd[q][1] * d, b += p.kd[q][2] * d;
+            if (!p.specular) continue;
+            float h = dot(p.half[q], x, y, z);
+            if (h <= 0) continue;
+            h = power(h, p.shine);
+            r += p.ks[q][0] * h, g += p.ks[q][1] * h, b += p.ks[q][2] * h;
+        }
+        o->argb = pack(v->c[3], pos(r), pos(g), pos(b)); // (a light may be negative)
+    }
+}
+
+// The ray from the eye to a point, mirrored in it; `vn` how squarely it meets it.
+struct Mirror {
+    float from[3], step;
+    Mirror(const Grid& gr, const float eye[3]) : from{gr.origin[0] - eye[0], gr.origin[1] - eye[1], gr.origin[2] - eye[2]}, step(gr.step) {}
+    float operator()(const Point& v, float r[3]) const {
+        constexpr float unit = 1.0f / 127;
+        const float nx = normal(v, 0) * unit, ny = normal(v, 1) * unit, nz = normal(v, 2) * unit;
+        float x = from[0] + float(v.p[0]) * step, y = from[1] + float(v.p[1]) * step, z = from[2] + float(v.p[2]) * step;
+        const float one = shz_inv_sqrtf(shz_dot6f(x, y, z, x, y, z) + 1e-12f);
+        x *= one, y *= one, z *= one;
+        const float vn = shz_dot6f(x, y, z, nx, ny, nz), two = 2 * vn;
+        r[0] = x - two * nx, r[1] = y - two * ny, r[2] = z - two * nz;
+        return vn;
+    }
+};
+
+void sheen_points(const Point* v, unsigned n, Cv* o, const Grid& gr, const Paint& paint, const Look& k) {
+    const Mirror mirror(gr, k.above);
+    for (const Point* const end = v + n; v != end; ++v, ++o) {
+        o->argb = 0xff000000u;
+        if (!v->c[3] || !paint.lights) continue;
+        float r[3];
+        mirror(*v, r);
+        const float g = dot(k.dir[0], r[0], r[1], r[2]);
+        if (g <= 0) continue;
+        const float c = power(g, paint.glint) * float(v->c[3]) * (1.0f / 255);
+        o->argb = pack(255, paint.ks[0][0] * c, paint.ks[0][1] * c, paint.ks[0][2] * c);
+    }
+}
+
+// The most a material's reflection has over 1, which the vertex colour has not: into its alpha instead.
+float gain_of(const dcm_material& mt) {
+    float g = 1;
+    for (int j = 0; j < 3; ++j) g = std::max({g, mt.c0[j], mt.c0[j] - mt.c1[j]});
+    return g;
+}
+
+// Colour, and place on the map: GT3 reads its map with the angle from the eye squeezed (sin half of it x 0.9) and tilted 15
+// degrees up; the result's place on the map (dcm_probe). The alpha is the corners'.
+void mirror_points(const Point* v, unsigned n, Cv* o, const Grid& gr, const dcm_material& mt, const Look& k) {
+    const Mirror mirror(gr, k.eye);
+    const float full = 255.0f / gain_of(mt);
+    const float c0[3] = {mt.c0[0] * full, mt.c0[1] * full, mt.c0[2] * full}, c1[3] = {mt.c1[0] * full, mt.c1[1] * full, mt.c1[2] * full};
+    // (the camera's axes to the map's, the tilt folded in: only x and z are placed, y is the divisor)
+    float ax[3], ay[3], az[3];
+    for (int j = 0; j < 3; ++j) ax[j] = W.x[j], ay[j] = 0.966f * W.y[j] - 0.259f * W.z[j], az[j] = 0.259f * W.y[j] + 0.966f * W.z[j];
+    for (const Point* const end = v + n; v != end; ++v, ++o) {
+        float r[3];
+        const float vn = mirror(*v, r), in = 0.5f * (vn - std::fabs(vn));
+        o->argb = pack(0, pos(c0[0] + c1[0] * in), pos(c0[1] + c1[1] * in), pos(c0[2] + c1[2] * in));
+        const float e0 = dot(k.x, r[0], r[1], r[2]), e1 = dot(k.y, r[0], r[1], r[2]), e2 = dot(k.z, r[0], r[1], r[2]);
+        const float s2 = 0.405f * (1 - e2), c2 = 0.5f * (1 + e2) + 1e-4f, g = 0.9f * (1 - s2) * shz_inv_sqrtf((1 - s2) * c2);
+        const float ex = e0 * g, ey = e1 * g, ez = 1 - 2 * s2;
+        const float tx = ax[0] * ex + ay[0] * ey + az[0] * ez, ty = ax[1] * ex + ay[1] * ey + az[1] * ez, tz = ax[2] * ex + ay[2] * ey + az[2] * ez;
+        const float h = DCM_ENV_SCALE * shz_invf_fsrra(0.05f + pos(0.95f + ty)), px = tx * h, pz = tz * h, far2 = px * px + pz * pz;
+        const float rim = far2 > 0.96f ? 0.49f * shz_inv_sqrtf(far2) : 0.5f;
+        o->u = 0.5f + rim * px, o->v = 0.5f + rim * pz;
+    }
+}
+
+// What the strips of a block are sent with.
+struct Send {
+    float uvs;      // DCM_REFLECT: 0, the points' own
+    float share;    // of the corners' alpha (DCM_REFLECT)
+    uint32_t tint;  // a texture not in VRAM: its mean colour; 0 none
+};
+
+inline uint32_t tinted(uint32_t a, uint32_t b) {
+    return (a & 0xff000000u) | ((a >> 16 & 255) * (b >> 16 & 255) / 255) << 16 | ((a >> 8 & 255) * (b >> 8 & 255) / 255) << 8 |
+           (a & 255) * (b & 255) / 255;
+}
+
+inline void finish(const Corner& q, const Cv& p, const Send& s, float& u, float& v, uint32_t& argb) {
+    argb = p.argb;
+    if (s.uvs == 0) u = p.u, v = p.v, argb |= byte(float(q.uv[0]) * s.share) << 24;
+    else u = float(q.uv[0]) * s.uvs, v = float(q.uv[1]) * s.uvs;
+    if (s.tint) argb = tinted(argb, s.tint);
+}
+
+// `n` corners, strips one after another, from the block's points.
+void send_corners(const Corner* q, unsigned n, const Send& s) {
+    const Cv* const points = g_points;
+    const Corner* const end = q + n;
+    st->verts += n;
+    if (s.uvs == 0) {
+        const float share = s.share;
+        const bool over = share > 1;
+        for (; q != end; ++q) {
+            const Cv& p = points[q->point & (LAST - 1)];
+            const float a = float(q->uv[0]) * share;
+            put(q->point & LAST ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX, p.x, p.y, p.z, p.u, p.v, p.argb | (over ? byte(a) : uint32_t(int(a))) << 24, 0);
+        }
+    } else {
+        const float uvs = s.uvs;
+        const uint32_t tint = s.tint;
+        for (; q != end; ++q) {
+            const Cv& p = points[q->point & (LAST - 1)];
+            put(q->point & LAST ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX, p.x, p.y, p.z, float(q->uv[0]) * uvs, float(q->uv[1]) * uvs,
+                tint ? tinted(p.argb, tint) : p.argb, p.oc);
+        }
+    }
+}
+
+// The same for a car across the near plane: a strip at a time, cut there.
+void send_cut(const Corner* q, unsigned n, const Send& s, bool fogged) {
+    static std::vector<Cv> buf;
+    buf.clear();
+    for (; n; --n, ++q) {
+        Cv o = g_points[q->point & (LAST - 1)];
+        finish(*q, o, s, o.u, o.v, o.argb);
+        buf.push_back(o);
+        if (q->point & LAST) send_strip(buf.data(), int(buf.size()), fogged), buf.clear();
+    }
+}
+
+// One of a car's sets in one list, as draw_set.
+void draw_points(const dc_course* c, const Set& d, const float m[12], int list, const Look& look) {
+    if (!(d.any >> list & 1)) return;
+    {
+        PERF_MARK(PM_IN_VIEW);
+        load_matrix(m, nullptr), look_at(d, list, true, false);
+    }
+    Paint paint;
+    for (unsigned gi = 0; gi < d.n.ngroups; ++gi) {
+        const dcm_group& g = d.g[gi];
+        const unsigned seen = d.seen[gi];
+        if (!seen || !(d.lists[gi] >> list & 1)) continue;
+        st->groups++;
+        const Grid& gr = d.grid[gi];
+        const bool fogged = seen & FOGGED, cut = seen & CUT;
+        cut ? load_matrix(m, &gr) : screen_matrix(m, gr);
+        const Corner* q = d.corner + g.first_vert;
+        const dcm_strip* const sp = d.s + g.first_strip;
+        const uint16_t* const of = d.block_of + g.first_strip;
+        int now = -1;
+        for (unsigned si = 0, n; si < g.nstrips; ++si, q += n) {
+            const dcm_strip& s = sp[si];
+            n = s.len;
+            const int kind = kind_of(s.flags);
+            if (std::min(kind, int(TR)) != list) continue;
+            const bool plain = s.mode == DCM_PRELIT || s.mode == DCM_SHADE;
+            if (s.mode == DCM_SPHERE || s.mode == DCM_PANORAMA || (!plain && s.mat >= c->nmats)) continue; // (a course's)
+            if (s.mode == DCM_REFLECT && !(look.reflection > 0 && (look.map[0] || look.map[1]))) continue;
+            if (of[si] != now) {
+                now = of[si];
+                const Block& b = d.block[now];
+                const Point* const v = d.point + b.first;
+                Cv* const o = g_points;
+                st->points += b.n;
+                place_points(v, b.n, o, cut, fogged);
+                if (!plain && paint.mt != &c->mat[b.mat]) mix(paint, c->mat[b.mat], look);
+                switch (b.mode) {
+                case DCM_LIT: light_points(v, b.n, o, paint); break;
+                case DCM_SHEEN: sheen_points(v, b.n, o, gr, paint, look); break;
+                case DCM_REFLECT: mirror_points(v, b.n, o, gr, *paint.mt, look); break;
+                case DCM_SHADE:
+                    for (unsigned i = 0; i < b.n; ++i) o[i].argb = pack(byte(float(v[i].c[3]) * look.shade[3]), look.shade[0], look.shade[1], look.shade[2]);
+                    break;
+                default:
+                    for (unsigned i = 0; i < b.n; ++i) o[i].argb = uint32_t(v[i].c[0]) | uint32_t(v[i].c[1]) << 8 | uint32_t(v[i].c[2]) << 16 | uint32_t(v[i].c[3]) << 24;
+                }
+                if (fogged && !cut && kind >= ADD) // (what is added fades out instead)
+                    for (unsigned i = 0; i < b.n; ++i)
+                        if (o[i].oc) o[i].argb = scaled(o[i].argb, 1 - float(o[i].oc >> 24) * (1.0f / 255)), o[i].oc = 0;
+            }
+            // the strips after it that are drawn alike go with it
+            while (si + 1 < g.nstrips && of[si + 1] == now && sp[si + 1].tex == s.tex && sp[si + 1].flags == s.flags) n += sp[++si].len, st->strips++;
+            st->strips++;
+            const auto send = [&](const Send& k) { cut ? send_cut(q, n, k, fogged) : send_corners(q, n, k); };
+            const bool cull = s.flags & DCM_STRIP_CULL;
+            if (s.mode == DCM_REFLECT) { // once a map, each its share
+                for (int j = 0; j < 2; ++j) {
+                    const float share = look.map_share[j] * look.reflection;
+                    if (!look.map[j] || share <= 0) continue;
+                    header(look.map[j], ADD, cull);
+                    send({0, share * gain_of(*paint.mt), 0});
+                }
+                continue;
+            }
+            const Tex* t = s.tex >= 0 && s.tex < c->ntex ? &c->tex[s.tex] : nullptr;
+            const bool flat = t && !t->vram; // not in VRAM: its mean colour, modulated
+            header(flat ? nullptr : t, kind, cull);
+            send({gr.uv_step, 1, flat ? t->tint | 0xff000000u : 0});
         }
     }
 }
@@ -801,7 +1094,7 @@ void draw_car(const dc_placed& p, int list) {
             Look k{};
             for (int j = 0; j < 3; ++j) k.shade[j] = W.env->shadow_rgb[j] * 255;
             k.shade[3] = strength;
-            draw_set(c, c->set[set], m, list, true, &k);
+            draw_points(c, c->set[set], m, list, k);
         };
         for (int i = 0; i < p.nshadow; ++i) shadow(DCM_SHADOW, p.shadow[i][0], p.shadow[i][1], p.shadow[i][2]);
         if (W.env->shadow_alpha > 0) shadow(DCM_CONTACT, 0, 0, W.env->shadow_alpha);
@@ -815,7 +1108,7 @@ void draw_car(const dc_placed& p, int list) {
         Look k = look_of(where, &p.lights);
         for (int q = 0; q < 2; ++q) k.map[q] = maps.map[q], k.map_share[q] = maps.map_share[q];
         k.lamp = p.lamp, k.reflection = p.reflection;
-        draw_set(c, c->set[set], m, list, true, &k);
+        draw_points(c, c->set[set], m, list, k);
     };
     part(DCM_WORLD, p.body);
     part(p.braking ? DCM_LAMPS_ON : DCM_LAMPS_OFF, p.body);

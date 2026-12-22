@@ -17,6 +17,7 @@ typedef struct {
 typedef struct {
     unsigned groups, strips, verts, tex_kb, tex_missing;
     unsigned fast; // of verts, by the hand-scheduled loop (dc_run.cpp)
+    unsigned points; // the cars' worked out (their strips share them)
 } dc_stats;
 
 // pvr_init with the renderer's lists; 0 when it can draw.
@@ -26,6 +27,7 @@ void dc_render_setup(void);
 // A converted course (pc/dc/crs/<label>.dcm) or car (pc/dc/car/<model>.dcm). Its textures go to VRAM while there is
 // room; the rest are drawn in their mean colour. NULL on failure.
 dc_course* dc_course_load(const char* path);
+dc_course* dc_car_load(const char* path);
 void dc_course_free(dc_course* c);
 // Up to four lights far away, as GT3 lights a car: `dir` towards the light (world, unit).
 typedef struct {

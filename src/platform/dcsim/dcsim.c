@@ -301,6 +301,7 @@ void dcsim_report(const char *why)
 typedef struct dc_course dc_course;
 int dc_render_init(void) { return 1; }
 dc_course *dc_course_load(const char *path) { (void)path; return NULL; }
+dc_course *dc_car_load(const char *path) { (void)path; return NULL; }
 void dc_course_free(dc_course *c) { (void)c; }
 int dc_render_shot(const char *path) { (void)path; return 1; }
 void dc_render_frame(const dc_course *c, const void *models, int n, const void *cam, const void *env, void *stats)

@@ -6,6 +6,7 @@
 
 struct dc_prof_counts {
     unsigned verts_3d, verts_fast; // sent, and those of them by the hand-scheduled loop (dc_run.cpp)
+    unsigned points; // the cars', worked out
     unsigned strips, groups, verts_2d, batches_2d, steps, tex_loads;
 };
 extern dc_prof_counts dc_prof_count; // since the start

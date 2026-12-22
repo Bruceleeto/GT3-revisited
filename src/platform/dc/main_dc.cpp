@@ -132,7 +132,7 @@ int run(const std::string& dir, const std::string& event, int steps) {
         auto [it, fresh] = car_models.emplace(model, nullptr);
         if (fresh) {
             const std::string dcm = dir + "/dc/car/" + model + ".dcm";
-            if (!(it->second = dc_course_load(dcm.c_str()))) std::printf("%s: not loaded\n", dcm.c_str());
+            if (!(it->second = dc_car_load(dcm.c_str()))) std::printf("%s: not loaded\n", dcm.c_str());
         }
         return it->second;
     };

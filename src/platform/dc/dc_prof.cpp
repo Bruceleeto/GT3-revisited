@@ -211,7 +211,7 @@ void lay_out() {
     end_panel();
 
     // what it drew
-    static const char* const names[] = {"vertices 3D", "  by the fast loop", "strips", "groups", "vertices 2D", "batches 2D",
+    static const char* const names[] = {"vertices 3D", "  track, fast loop", "car points", "strips", "groups", "vertices 2D", "batches 2D",
                                         "race steps", "2D textures loaded"};
     static_assert(std::size(names) == std::size(per_frame));
     begin_panel(RIGHT_X, 14);
