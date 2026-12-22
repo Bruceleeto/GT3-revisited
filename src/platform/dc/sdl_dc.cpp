@@ -40,6 +40,9 @@
 #include <string>
 #include <vector>
 
+#include "platform/dc/dc_prof.h"
+#include "platform/perf_mark.h"
+
 // The race's 3D (dc_race_view.cpp), drawn into the frame's lists before the 2D.
 extern "C" void dc_race_view_list(int pvr_list);
 extern "C" void dc_race_view_done(void);
@@ -332,7 +335,7 @@ void pvr_start() {
     p.autosort_disabled = 1;
     p.opb_overflow_count = 3;
     R.pvr = pvr_init(&p) == 0;
-    if (R.pvr) pvr_set_pal_format(PVR_PAL_ARGB8888);
+    if (R.pvr) pvr_set_pal_format(PVR_PAL_ARGB8888), dc_prof_init();
 }
 
 // The texture in VRAM for this frame: put in (its pixels uploaded), other textures put out for room if need be.
@@ -353,6 +356,9 @@ bool resident(Tex* t) {
         }
         t->dirty = true;
     }
+    if (!t->dirty) return true;
+    PERF_MARK(PM_TEXTURES);
+    ++dc_prof_count.tex_loads;
     if (t->dirty && t->dt) {
         pvr_txr_load(t->dt->data() + t->dt_head, t->vram, t->dt_bytes);
         t->dirty = false;
@@ -364,6 +370,46 @@ bool resident(Tex* t) {
         t->dirty = false;
     }
     return true;
+}
+
+// The frame's lists: the race's 3D, then the 2D, then the profiler.
+void send_lists(const Layer& l, float sx, float sy, float ox, float oy) {
+    PERF_MARK(PM_LISTS);
+    pvr_scene_begin();
+    for (int list : {PVR_LIST_OP_POLY, PVR_LIST_PT_POLY}) {
+        pvr_list_begin(pvr_list_t(list));
+        dc_race_view_list(list);
+        pvr_list_finish();
+    }
+    pvr_list_begin(PVR_LIST_TR_POLY);
+    dc_race_view_list(PVR_LIST_TR_POLY);
+    dc_race_view_done();
+    PERF_MARK(PM_2D);
+    constexpr uint32_t kMost = 24000; // (more would run past the PVR's vertex buffer, over its tile table)
+    for (const Batch& b : l.b) {
+        if (b.first + b.count > kMost) {
+            std::printf("sdl_dc: %u vertices of 2D, not all drawn\n", unsigned(l.v.size()));
+            break;
+        }
+        Tex* t = b.tex;
+        if (t && !resident(t)) continue;
+        const pvr_poly_hdr_t h = header_for(t, b.blend, b.nearest);
+        dc_prof_count.verts_2d += b.count, ++dc_prof_count.batches_2d;
+        pvr_prim(const_cast<pvr_poly_hdr_t*>(&h), sizeof h);
+        const float us = t ? float(t->w) / t->tw : 1, vs = t ? float(t->h) / t->th : 1;
+        for (uint32_t k = 0; k < b.count; ++k) {
+            const V& p = l.v[b.first + k];
+            pvr_vertex_t o;
+            o.flags = k % 3 == 2 ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX;
+            o.x = ox + p.x * sx, o.y = oy + p.y * sy, o.z = 1.0f;
+            o.u = p.u * us, o.v = p.v * vs;
+            o.argb = p.argb, o.oargb = 0;
+            pvr_prim(&o, sizeof o);
+        }
+    }
+    dc_prof_draw();
+    pvr_list_finish();
+    pvr_scene_finish();
 }
 
 // The screen's layer, through the logical presentation, to the PVR.
@@ -379,41 +425,14 @@ void present() {
         ox = (kScreenW - R.logical_w * fx) * 0.5f, oy = (kScreenH - R.logical_h * fy) * 0.5f;
     }
     pvr_set_bg_color(R.clear[0], R.clear[1], R.clear[2]);
-    pvr_wait_ready();
-    pvr_scene_begin();
-    for (int list : {PVR_LIST_OP_POLY, PVR_LIST_PT_POLY}) {
-        pvr_list_begin(pvr_list_t(list));
-        dc_race_view_list(list);
-        pvr_list_finish();
+    {
+        PERF_MARK(PM_WAIT);
+        pvr_wait_ready();
     }
-    pvr_list_begin(PVR_LIST_TR_POLY);
-    dc_race_view_list(PVR_LIST_TR_POLY);
-    dc_race_view_done();
-    const Layer& l = R.screen;
-    constexpr uint32_t kMost = 24000; // (more would run past the PVR's vertex buffer, over its tile table)
-    for (const Batch& b : l.b) {
-        if (b.first + b.count > kMost) {
-            std::printf("sdl_dc: %u vertices of 2D, not all drawn\n", unsigned(l.v.size()));
-            break;
-        }
-        Tex* t = b.tex;
-        if (t && !resident(t)) continue;
-        const pvr_poly_hdr_t h = header_for(t, b.blend, b.nearest);
-        pvr_prim(const_cast<pvr_poly_hdr_t*>(&h), sizeof h);
-        const float us = t ? float(t->w) / t->tw : 1, vs = t ? float(t->h) / t->th : 1;
-        for (uint32_t k = 0; k < b.count; ++k) {
-            const V& p = l.v[b.first + k];
-            pvr_vertex_t o;
-            o.flags = k % 3 == 2 ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX;
-            o.x = ox + p.x * sx, o.y = oy + p.y * sy, o.z = 1.0f;
-            o.u = p.u * us, o.v = p.v * vs;
-            o.argb = p.argb, o.oargb = 0;
-            pvr_prim(&o, sizeof o);
-        }
-    }
-    pvr_list_finish();
-    pvr_scene_finish();
+    send_lists(R.screen, sx, sy, ox, oy);
     ++R.frames;
+    dc_prof_frame();
+    const Layer& l = R.screen;
     // Checks (tools/dc_shots.sh): the frames listed in /pc/shots/menu_frames.txt saved as /pc/shots/menu_<frame>.ppm.
     static std::vector<unsigned> shots;
     static bool read;
@@ -548,6 +567,13 @@ std::string g_error;
 const char* g_user = "/pc/user/";
 
 } // namespace
+
+unsigned dc_2d_vram() { // (dc_prof.cpp)
+    size_t n = 0;
+    for (const Tex* t : g_textures)
+        if (t->vram) n += t->dt ? t->dt_bytes : size_t(t->tw) * t->th * 2;
+    return unsigned(n);
+}
 
 struct SDL_Renderer : SDL_RendererImpl {};
 struct SDL_Window {};

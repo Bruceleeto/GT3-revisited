@@ -4,6 +4,7 @@
 
 #include "platform/race_view.h"
 
+#include "platform/dc/dc_prof.h"
 #include "platform/dc/dc_render.h"
 #include "platform/dc_mimic.h"
 
@@ -26,6 +27,7 @@ dc_cam g_cam;
 dc_placed g_placed[16];
 dc_env g_env;
 int g_n;
+dc_stats g_stats;
 
 dc_course* car_model(const std::string& model) {
     auto [it, fresh] = g_cars.emplace(model, nullptr);
@@ -91,7 +93,12 @@ void dc_release_drawn() {
 // drew none this frame.
 extern "C" void dc_race_view_list(int pvr_list) {
     if (!g_pending) return;
-    dc_render_list(g_course, g_placed, g_n, &g_cam, &g_env, pvr_list, nullptr);
+    dc_render_list(g_course, g_placed, g_n, &g_cam, &g_env, pvr_list, &g_stats);
 }
 
-extern "C" void dc_race_view_done(void) { g_pending = false; }
+extern "C" void dc_race_view_done(void) {
+    if (!g_pending) return;
+    g_pending = false;
+    dc_prof_counts& k = dc_prof_count;
+    k.verts_3d += g_stats.verts, k.verts_fast += g_stats.fast, k.strips += g_stats.strips, k.groups += g_stats.groups;
+}

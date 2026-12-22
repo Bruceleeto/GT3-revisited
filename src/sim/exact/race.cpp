@@ -6,6 +6,7 @@
 #include "sim/course_collision.h"
 #include "sim/exact/ai_setup.h"
 #include "sim/exact/build_math.h"
+#include "platform/perf_mark.h"
 
 #include <algorithm>
 #include <stdexcept>
@@ -487,6 +488,7 @@ void ExactRace::flow_after(AiPlan& plan, std::span<const PadFrame> pads, int mod
 }
 
 void ExactRace::step(std::span<const PadFrame> pads) {
+    PERF_MARK(PM_PHYSICS);
     events_.clear(), pit_events_.clear(), hits_.clear(), particles_.clear(), car_contacts_.clear(), flow_.recorder.clear();
     rec_applied_ = 0;
     race_info_frame(info_, events_, steps_per_second(data_->behaviour()));
@@ -553,10 +555,19 @@ void ExactRace::run(std::span<const PadFrame> pads, int mode) {
         const std::span<const CarInputs> ins(in.data() + first, n - first);
         const std::span<Car> run_cars = std::span<Car>(cars_).subspan(first);
         CoursePlan plan(course_->ai, race_.prep.wear, &flow_.zone, course_->query.get());
-        tick_until_collision(run_cars, ins, race_, plan);
-        collide(first);
-        tick_after_collision(run_cars, ins, race_, mode == 0 ? &prox_ : nullptr, rng_,
-                             [this, first](int i, const ChassisOutputs& o, Vu0Random&) { emit(i + int(first), o); });
+        {
+            PERF_MARK(PM_DRIVERS);
+            tick_until_collision(run_cars, ins, race_, plan);
+        }
+        {
+            PERF_MARK(PM_WALLS);
+            collide(first);
+        }
+        {
+            PERF_MARK(PM_CHASSIS);
+            tick_after_collision(run_cars, ins, race_, mode == 0 ? &prox_ : nullptr, rng_,
+                                 [this, first](int i, const ChassisOutputs& o, Vu0Random&) { emit(i + int(first), o); });
+        }
         flow_after(plan, pads, mode);
     }
     // 0x1F2B18: the race's end countdown (event 1 at its end).

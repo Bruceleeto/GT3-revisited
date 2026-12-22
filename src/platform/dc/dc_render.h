@@ -16,6 +16,7 @@ typedef struct {
 
 typedef struct {
     unsigned groups, strips, verts, tex_kb, tex_missing;
+    unsigned fast; // of verts, by the hand-scheduled loop (dc_run.cpp)
 } dc_stats;
 
 // pvr_init with the renderer's lists; 0 when it can draw.

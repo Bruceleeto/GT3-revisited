@@ -10,6 +10,7 @@
 #include "base/ee_math.h"
 #include "race/exact_field.h"
 #include "sim/exact/race.h"
+#include "platform/perf_mark.h"
 
 namespace gt3r::race_screen {
 
@@ -103,6 +104,7 @@ void RaceScreen::look_around([[maybe_unused]] App& app, CameraRig& cam, const Pa
 }
 
 void RaceScreen::tick(App& app, const PadState& race_pad) {
+    PERF_MARK(PM_STEP);
     double dt = step_.step();
     animate_course(float(dt)); // the course's animations run with the race
     sim::ControlInputs in;

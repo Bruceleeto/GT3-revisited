@@ -9,6 +9,7 @@
 #include "base/frame_clock.h"
 #include "platform/render_scale.h"
 #include "platform/dc_mimic.h"
+#include "platform/perf_mark.h"
 #include "platform/race_view.h"
 #include "race/car_icon_camera.h"
 
@@ -994,6 +995,7 @@ static void place_car(dc_placed& at, const sim::VehicleState& s, const sim::Vehi
 
 // The frame's 3D as a scene (platform/race_view.h): the course, the camera, the cars but the hidden one.
 platform::RaceView RaceScreen::race_view(const SDL_FRect& rect, bool own_car, int hidden) const {
+    PERF_MARK(PM_VIEW);
     platform::RaceView v;
     v.course = course_label_for_dirt_;
     const render::Vec3 at_eye = camera_.eye();
@@ -1405,6 +1407,7 @@ void RaceScreen::render_drive(App& app, Ui& ui) {
             hud_.draw_replay_mark(ui.renderer(), mark_timer_.alpha(), original_res_ ? &rect : nullptr, original_res_);
         if (!attract_) draw_replay_items(app, ui, rect);
     } else if (preset_.hud) {
+        PERF_MARK(PM_HUD);
         HudData d = hud_data(0);
         if (split) {
             hud_.draw_split(ui.renderer(), d, half1, horizontal);

@@ -1,5 +1,6 @@
 #include "app/app.h"
 #include "platform/dc_mimic.h"
+#include "platform/perf_mark.h"
 #include "net/join_link.h"
 #include "base/hitch.h"
 #include "base/profiler.h"
@@ -1173,6 +1174,7 @@ SDL_AppResult App::iterate() {
     Uint64 h_u0 = SDL_GetTicksNS();
     {
         PROFILE_SCOPE("Update", "Update");
+        PERF_MARK(PM_UPDATE);
         if (modal) updates().dialog_update(*this);
         else if (top) top->update(*this, dt);
     }
@@ -1203,7 +1205,10 @@ SDL_AppResult App::iterate() {
     begin_gamma_frame();
     ui_->clear();
     Uint64 h_r0 = SDL_GetTicksNS();
-    if (!screens_.empty()) screens_.back()->render(*this, *ui_);
+    if (!screens_.empty()) {
+        PERF_MARK(PM_SCENE);
+        screens_.back()->render(*this, *ui_);
+    }
     updates().dialog_render(*ui_);
     Uint64 h_r1 = SDL_GetTicksNS();
     touch_.set_safe_area(safe_area_window());

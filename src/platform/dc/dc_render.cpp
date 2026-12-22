@@ -6,6 +6,7 @@
 
 #include "dc_render.h"
 #include "dcm.h"
+#include "platform/perf_mark.h"
 
 #include <dc/pvr.h>
 #include <dc/video.h>
@@ -676,7 +677,10 @@ bool find_nodes(const dc_course* c, const float eye[3]) {
 // course's set, looked at once a frame (list OP comes first).
 void draw_set(const dc_course* c, const Set& d, const float m[12], int list, bool far, const Look* look, bool course = false, bool nodes = false) {
     static std::vector<Cv> buf;
-    if (course ? list == OP && d.any : d.any >> list & 1) load_matrix(m, nullptr), look_at(d, course ? -1 : list, far, nodes);
+    if (course ? list == OP && d.any : d.any >> list & 1) {
+        PERF_MARK(PM_IN_VIEW);
+        load_matrix(m, nullptr), look_at(d, course ? -1 : list, far, nodes);
+    }
     if (!(d.any >> list & 1)) return;
     Paint paint;
     for (unsigned gi = 0; gi < d.n.ngroups; ++gi) {
@@ -705,7 +709,7 @@ void draw_set(const dc_course* c, const Set& d, const float m[12], int list, boo
                 // the strips after it that are drawn alike go with it
                 while (si + 1 < g.nstrips && sp[si + 1].tex == s.tex && sp[si + 1].flags == s.flags && sp[si + 1].mode == s.mode)
                     n += sp[++si].len, st->strips++;
-                st->strips++, st->verts += n;
+                st->strips++, st->verts += n, st->fast += n;
                 send_run_packed(v, n, d.colour, uvs, fogged);
                 continue;
             }
@@ -783,6 +787,7 @@ void draw_car(const dc_placed& p, int list) {
     const dc_course* c = p.model;
     float m[12];
     if (list == TR && W.env && p.nshadow >= 0) { // its shadows, before it: flat on the road, 2 cm up and 2 % nearer the eye (CarVisual::add_items)
+        PERF_MARK(PM_SHADOWS);
         const float* g = p.ground;
         auto shadow = [&](int set, float sx, float sz, float strength) {
             if (!c->set[set].n.ngroups || strength <= 0.01f) return;
@@ -851,18 +856,24 @@ extern "C" void dc_render_list(const dc_course* c, const dc_placed* models, int 
         if (list == OP) nodes = find_nodes(c, cam->eye);
         // the sky dome (100 m) behind everything, unfogged, then the rest with its depth scaled up past it (Moon Engine's
         // COURSE_DEPTH)
-        depth_scale = 1.0f;
-        draw_set(c, c->set[DCM_SKY], sky_m, list, false, nullptr, true);
-        depth_scale = kCourseDepth;
-        fog_most = most, fog_near = from;
-        draw_set(c, c->set[DCM_FAR], W.cam, list, false, nullptr, true);
+        {
+            PERF_MARK(PM_SKY);
+            depth_scale = 1.0f;
+            draw_set(c, c->set[DCM_SKY], sky_m, list, false, nullptr, true);
+            depth_scale = kCourseDepth;
+            fog_most = most, fog_near = from;
+            draw_set(c, c->set[DCM_FAR], W.cam, list, false, nullptr, true);
+        }
         if (list == TR && env) {
+            PERF_MARK(PM_SHINE);
             static const float still[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
             const Look k = look_of(still, &env->lights);
             draw_set(c, c->set[DCM_SHINE], W.cam, list, true, &k, false, nodes);
         }
+        PERF_MARK(PM_TRACK);
         draw_set(c, c->set[DCM_WORLD], W.cam, list, true, nullptr, true, nodes);
     }
+    PERF_MARK(PM_CARS);
     depth_scale = kCourseDepth, fog_most = most, fog_near = from;
     for (int i = 0; i < n; ++i)
         if (models[i].model) draw_car(models[i], list);
