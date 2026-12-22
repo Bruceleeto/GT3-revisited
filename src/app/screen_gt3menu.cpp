@@ -226,7 +226,7 @@ public:
         for (const auto& [at, dy] : wheels_)
             if (float mx, my; ui_to_menu(app.ui(), at, mx, my)) flow_->scroll(mx, my, dy);
         wheels_.clear();
-        const bool title = on_title();
+        const bool title = on_title() && !platform::dc_paths(); // (the Dreamcast has no main menu of ours to leave for)
         const UiRect gt3r_button = gt3r_menu_button(app);
         for (SDL_FPoint p : taps_) {
             if (title && gt3r_button.contains(p.x, p.y)) {
@@ -279,6 +279,7 @@ public:
 
     void render(App& app, Ui& ui) override {
         if (!flow_) {
+            if (platform::dc_paths() && error_.empty()) return ui.fill(0, 0, ui.width(), ui.height(), Color{0, 0, 0, 255}); // loading
             ui.header("GAME MENUS", "");
             ui.text(8, 40, error_.empty() ? "loading..." : error_, colors::kBad);
             ui.footer("{Triangle}: back");
@@ -291,7 +292,7 @@ public:
         if (frame_) SDL_RenderTexture(app.renderer(), canvas_.shown(frame_), nullptr, &dst);
         // Our main menu (settings, mods, online, ...), in the bar beside the title menu.
         gt3r_button_ = resume_button_ = {};
-        if (on_title()) {
+        if (on_title() && !platform::dc_paths()) {
             refresh_resume_hint(app);
             const UiRect b = gt3r_button_ = gt3r_menu_button(app);
             auto draw = [&](float dx, float dy) {
