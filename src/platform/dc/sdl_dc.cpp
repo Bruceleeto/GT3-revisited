@@ -111,6 +111,7 @@ int take_bank(const uint32_t (&c)[16]) {
     return -1;
 }
 
+std::vector<Tex*> g_targets;
 std::vector<Tex*> g_textures; // (the static ones: those that can be put out of VRAM)
 
 int pow2(int n) {
@@ -211,6 +212,34 @@ void add(Tex* tex, SDL_BlendMode blend, bool nearest, const V* v, size_t n) {
     else
         l.v.insert(l.v.end(), v, v + n);
     l.b.back().count += uint32_t(l.v.size() - before);
+}
+
+// A plain rectangle onto a target. A target is a list, not pixels, and the menus' fades draw onto the same one every frame:
+// one that covers it starts the list again, and one over the same rows as another of the last batch is put into it.
+void fill_target(const SDL_FRect& f, uint32_t c, const V (&q)[6]) {
+    Layer& l = R.target->layer;
+    const bool opaque = c >> 24 == 255 && (R.draw_blend == SDL_BLENDMODE_NONE || R.draw_blend == SDL_BLENDMODE_BLEND);
+    if (SDL_FRect clip; !clip_of(clip)) {
+        if (opaque && f.x <= 0 && f.y <= 0 && f.x + f.w >= R.target->w && f.y + f.h >= R.target->h) l.clear();
+        if ((opaque || R.draw_blend == SDL_BLENDMODE_BLEND) && !l.b.empty() && !l.b.back().tex && l.b.back().blend == R.draw_blend) {
+            const Batch& b = l.b.back();
+            for (uint32_t k = b.first; k + 6 <= b.first + b.count; k += 6) {
+                V* o = &l.v[k]; // (as laid out below: 0 and 4 opposite corners)
+                if (o[0].x != q[0].x || o[0].y != q[0].y || o[4].y != q[4].y) continue;
+                uint32_t to = c;
+                if (!opaque) {
+                    if ((o[0].argb ^ c) & 0xffffff) continue;
+                    const uint32_t under = 255 - (o[0].argb >> 24), over = 255 - (c >> 24);
+                    to = (255 - under * over / 255) << 24 | (c & 0xffffff);
+                }
+                const float x1 = std::max(o[4].x, q[4].x);
+                o[1].x = o[3].x = o[4].x = x1;
+                for (int i = 0; i < 6; ++i) o[i].argb = to;
+                return;
+            }
+        }
+    }
+    add(nullptr, R.draw_blend, false, q, 6);
 }
 
 // A texture drawn: its own triangles, or a target's laid out through `map` (from its pixels to the target's), its colour
@@ -360,7 +389,12 @@ void present() {
     dc_race_view_list(PVR_LIST_TR_POLY);
     dc_race_view_done();
     const Layer& l = R.screen;
+    constexpr uint32_t kMost = 24000; // (more would run past the PVR's vertex buffer, over its tile table)
     for (const Batch& b : l.b) {
+        if (b.first + b.count > kMost) {
+            std::printf("sdl_dc: %u vertices of 2D, not all drawn\n", unsigned(l.v.size()));
+            break;
+        }
         Tex* t = b.tex;
         if (t && !resident(t)) continue;
         const pvr_poly_hdr_t h = header_for(t, b.blend, b.nearest);
@@ -851,7 +885,8 @@ bool SDL_RenderFillRects(SDL_Renderer*, const SDL_FRect* rects, int n) {
         const float x0 = f.x, y0 = f.y, x1 = f.x + f.w, y1 = f.y + f.h;
         const V q[6] = {{x0, y0, 0, 0, c}, {x1, y0, 0, 0, c}, {x0, y1, 0, 0, c},
                         {x1, y0, 0, 0, c}, {x1, y1, 0, 0, c}, {x0, y1, 0, 0, c}};
-        add(nullptr, R.draw_blend, false, q, 6);
+        if (R.target) fill_target(f, c, q);
+        else add(nullptr, R.draw_blend, false, q, 6);
     }
     return true;
 }
@@ -900,7 +935,7 @@ SDL_Texture* SDL_CreateTexture(SDL_Renderer*, SDL_PixelFormat format, SDL_Textur
         t->tw = pow2(w), t->th = pow2(h);
         t->ram.assign(size_t(w) * h, 0);
         g_textures.push_back(t);
-    }
+    } else g_targets.push_back(t);
     return t;
 }
 SDL_Texture* SDL_CreateTextureWithProperties(SDL_Renderer* r, SDL_PropertiesID) {
@@ -919,6 +954,11 @@ void SDL_DestroyTexture(SDL_Texture* t) {
     if (x->vram && x->owns_vram) pvr_mem_free(x->vram);
     if (x->bank) --g_banks[x->bank - 1].users;
     g_textures.erase(std::remove(g_textures.begin(), g_textures.end(), x), g_textures.end());
+    g_targets.erase(std::remove(g_targets.begin(), g_targets.end(), x), g_targets.end());
+    // (what was drawn with it and is still kept: not drawn any more)
+    auto forget = [x](Layer& l) { l.b.erase(std::remove_if(l.b.begin(), l.b.end(), [x](const Batch& b) { return b.tex == x; }), l.b.end()); };
+    forget(R.screen);
+    for (Tex* t : g_targets) forget(t->layer);
     delete x;
 }
 bool SDL_GetTextureSize(SDL_Texture* t, float* w, float* h) {
