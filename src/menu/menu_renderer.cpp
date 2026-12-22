@@ -95,28 +95,61 @@ MenuRenderer::~MenuRenderer() {
 }
 
 void MenuRenderer::release() {
-    for (SDL_Texture* t : textures_)
-        if (t) SDL_DestroyTexture(t);
+    drop(textures_);
     textures_.clear();
 }
 
 void MenuRenderer::clear_cache() {
-    for (auto& [scene, list] : cache_)
-        for (SDL_Texture* t : list)
-            if (t) SDL_DestroyTexture(t);
+    for (auto& [scene, list] : cache_) drop(list);
     cache_.clear();
 }
 
-std::vector<SDL_Texture*> MenuRenderer::upload(const MenuScene* scene) {
-    std::vector<SDL_Texture*> out;
+void MenuRenderer::drop(Slots& slots) {
+    for (Slot& s : slots) {
+        if (s.tex) SDL_DestroyTexture(s.tex);
+        s = {};
+    }
+}
+
+// (the Dreamcast's alone: only they can be read again)
+void MenuRenderer::drop_unused() {
+    constexpr u32 kKeepDraws = 60; // a second
+    if (++draws_ % 16) return;
+    auto old = [&](Slots& slots, const MenuScene* scene) {
+        for (size_t i = 0; scene && i < slots.size(); ++i)
+            if (Slot& s = slots[i]; s.tried && scene->images()[i].dc_bytes && draws_ - s.used > kKeepDraws) {
+                if (s.tex) SDL_DestroyTexture(s.tex);
+                s = {};
+            }
+    };
+    old(textures_, scene_);
+    for (auto& [scene, list] : cache_) old(list, scene);
+}
+
+SDL_Texture* MenuRenderer::texture(const MenuScene* scene, Slots& slots, size_t image) {
+    if (image >= slots.size()) return nullptr;
+    Slot& s = slots[image];
+    s.used = draws_;
+    if (!s.tried && scene) {
+        s.tried = true;
+        if (const MenuImage& img = scene->images()[image]; img.dc_bytes) { // (converted offline: a VQ texture or ARGB4444)
+            std::shared_ptr<const Bytes> data = scene->dc_data(img);
+#ifdef _arch_dreamcast
+            if (data) s.tex = dc_texture(img.dc_kind, int(img.width), int(img.height), std::move(data));
+            if (s.tex) SDL_SetTextureBlendMode(s.tex, SDL_BLENDMODE_BLEND);
+#else
+            s.held = std::move(data);
+#endif
+        }
+    }
+    return s.tex;
+}
+
+MenuRenderer::Slots MenuRenderer::upload(const MenuScene* scene) {
+    Slots out;
+    out.reserve(scene->images().size());
     for (const MenuImage& img : scene->images()) {
         SDL_Texture* t = nullptr;
-#ifdef _arch_dreamcast
-        if (img.dc) { // (converted offline: a VQ texture or ARGB4444)
-            t = dc_texture(img.dc_kind, int(img.width), int(img.height), img.dc);
-            if (t) SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
-        }
-#endif
         if (!img.rgba.empty()) {
             t = SDL_CreateTexture(r_, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, int(img.width),
                                   int(img.height));
@@ -126,7 +159,7 @@ std::vector<SDL_Texture*> MenuRenderer::upload(const MenuScene* scene) {
                 SDL_SetTextureScaleMode(t, SDL_SCALEMODE_LINEAR);
             }
         }
-        out.push_back(t);
+        out.emplace_back().tex = t;
     }
     return out;
 }
@@ -137,7 +170,7 @@ void MenuRenderer::set_scene(const MenuScene* scene) {
     if (scene) textures_ = upload(scene);
 }
 
-const std::vector<SDL_Texture*>& MenuRenderer::textures_for(const MenuScene* scene) {
+MenuRenderer::Slots& MenuRenderer::textures_for(const MenuScene* scene) {
     if (!scene || scene == scene_) return textures_;
     auto it = cache_.find(scene);
     if (it == cache_.end()) it = cache_.emplace(scene, upload(scene)).first;
@@ -146,6 +179,7 @@ const std::vector<SDL_Texture*>& MenuRenderer::textures_for(const MenuScene* sce
 
 void MenuRenderer::draw_elements(const std::vector<ElementDraw>& list, const RenderOptions& ro,
                                  const SDL_FRect& dst) {
+    drop_unused();
     SDL_Rect old_clip;
     bool had_clip = SDL_RenderClipEnabled(r_);
     SDL_GetRenderClipRect(r_, &old_clip);
@@ -173,7 +207,7 @@ void MenuRenderer::draw_elements(const std::vector<ElementDraw>& list, const Ren
         if (d.kind != ElementDraw::Kind::Element) draw_effect(d, dst);
         else if (d.element) {
             drawing_ = d.scene ? d.scene : scene_;
-            draw_element(*d.element, textures_for(d.scene), d, ro, dst);
+            draw_element(*d.element, drawing_, textures_for(d.scene), d, ro, dst);
             drawing_ = nullptr;
         }
         if (d.has_clip) SDL_SetRenderClipRect(r_, &clip);
@@ -198,10 +232,10 @@ void MenuRenderer::draw(int page, const SceneOptions& so, const RenderOptions& r
 void MenuRenderer::draw_element(const Element& e, bool widget, const RenderOptions& ro, const SDL_FRect& dst) {
     ElementDraw t;
     t.widget = widget;
-    draw_element(e, textures_, t, ro, dst);
+    draw_element(e, scene_, textures_, t, ro, dst);
 }
 
-void MenuRenderer::draw_element(const Element& e, const std::vector<SDL_Texture*>& textures, const ElementDraw& t,
+void MenuRenderer::draw_element(const Element& e, const MenuScene* scene, Slots& textures, const ElementDraw& t,
                                 const RenderOptions& ro, const SDL_FRect& dst) {
     const bool widget = t.widget;
     const float sx = dst.w / kMenuWidth, sy = dst.h / kMenuHeight;
@@ -226,7 +260,7 @@ void MenuRenderer::draw_element(const Element& e, const std::vector<SDL_Texture*
         widget_(r_, e, SDL_FRect{left, top, right - left, bottom - top}, t.alpha);
 
     SDL_Texture* tex = nullptr;
-    if (e.image && ro.images && e.image->image < textures.size()) tex = textures[e.image->image];
+    if (e.image && ro.images) tex = texture(scene, textures, e.image->image);
     if ((e.colors || tex || t.has_colors) && !t.hide_parts) {
         SDL_Vertex v[4];
         for (int i = 0; i < 4; ++i) {

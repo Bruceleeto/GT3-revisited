@@ -30,8 +30,15 @@ struct Image {
 std::vector<u16> to_argb4444(const std::vector<u32>& rgba);
 // (images with the same data pointer stored once)
 Bytes write(const std::vector<Image>& images);
-// From the file, image by image (no copy of the whole file in memory).
-std::optional<std::vector<Image>> read_file(const std::string& path);
+// Where each image is in the file, nothing of them read: `at` the data's place, 0 for one that did not decode.
+struct Entry {
+    u16 width = 0, height = 0;
+    Kind kind = kArgb4444; // (never kSame)
+    u32 at = 0, bytes = 0;
+};
+std::optional<std::vector<Entry>> read_index(const std::string& path);
+// One image's data, null on failure.
+std::shared_ptr<const Bytes> read_image(const std::string& path, const Entry& e);
 // The converted file of a volume path (lower case), under `root` (the Dreamcast: /pc/dc/img/).
 std::string path_for(const std::string& root, const std::string& vfs_path);
 

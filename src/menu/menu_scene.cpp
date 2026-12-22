@@ -22,21 +22,21 @@ MenuScene MenuScene::load(ByteSpan data, std::string path) {
         // The images as converted offline (make assets), not decoded here through GsMemory.
         const Uint64 t0 = SDL_GetTicks();
         const std::string dci = dc_images::path_for(platform::dc_image_root(), s.path_);
-        std::optional<std::vector<dc_images::Image>> conv = dc_images::read_file(dci);
+        const std::optional<std::vector<dc_images::Entry>> conv = dc_images::read_index(dci);
         if (!conv || conv->size() != s.images_.size()) {
             LOG_WARN("%s: no converted images (%s): make assets", s.path_.c_str(), dci.c_str());
             s.image_failures_ = s.images_.size();
             return s;
         }
         for (size_t i = 0; i < conv->size(); ++i) {
-            dc_images::Image& im = (*conv)[i];
-            if (!im.data) {
+            const dc_images::Entry& im = (*conv)[i];
+            if (!im.at) {
                 ++s.image_failures_;
                 continue;
             }
             MenuImage& out = s.images_[i];
             out.width = im.width, out.height = im.height, out.dc_kind = im.kind;
-            out.dc = std::move(im.data);
+            out.dc_at = im.at, out.dc_bytes = im.bytes;
         }
         LOG_INFO("%s: %zu images, %u ms", s.path_.c_str(), s.images_.size(), unsigned(SDL_GetTicks() - t0));
         return s;
@@ -63,6 +63,12 @@ MenuScene MenuScene::load(const Vfs& vfs, const std::string& path) {
     auto data = vfs.read(path);
     if (!data) throw FormatError("cannot read " + path);
     return load(*data, path);
+}
+
+std::shared_ptr<const Bytes> MenuScene::dc_data(const MenuImage& img) const {
+    dc_images::Entry e;
+    e.at = img.dc_at, e.bytes = img.dc_bytes;
+    return dc_images::read_image(dc_images::path_for(platform::dc_image_root(), path_), e);
 }
 
 bool MenuScene::default_layer_visible(int page, int layer) const {

@@ -25,9 +25,8 @@ constexpr float kMenuHeight = 448.0f;
 struct MenuImage {
     u32 width = 0, height = 0;
     std::vector<u32> rgba; // empty if the image failed to decode
-    // The Dreamcast's instead, rgba empty: converted offline (formats/dc/dc_images.h), dc_kind its Kind
-    std::shared_ptr<const Bytes> dc; // (shared with its texture: one copy in RAM)
-    u32 dc_kind = 0;
+    // The Dreamcast's instead, rgba empty: where it is in the scene's converted file (MenuScene::dc_data), dc_bytes 0: none
+    u32 dc_kind = 0, dc_at = 0, dc_bytes = 0;
 };
 
 struct SceneOptions {
@@ -61,6 +60,8 @@ public:
         return u32(images_.size() - 1);
     }
     size_t image_failures() const { return image_failures_; }
+    // An image's converted data, read from its file now (the Dreamcast: a menu's hundreds are never all in RAM).
+    std::shared_ptr<const Bytes> dc_data(const MenuImage& img) const;
 
     // Whether a layer is shown when the user has not chosen: pages with a
     // "defaultLayer" show only it; otherwise everything but "hidden".

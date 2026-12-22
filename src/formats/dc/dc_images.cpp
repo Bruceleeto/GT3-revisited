@@ -41,7 +41,7 @@ Bytes write(const std::vector<Image>& images) {
     return out;
 }
 
-std::optional<std::vector<Image>> read_file(const std::string& path) {
+std::optional<std::vector<Entry>> read_index(const std::string& path) {
     std::FILE* f = std::fopen(path.c_str(), "rb");
     if (!f) return std::nullopt;
     auto u32_at = [&](u32& v) {
@@ -50,38 +50,36 @@ std::optional<std::vector<Image>> read_file(const std::string& path) {
         v = u32(b[0]) | u32(b[1]) << 8 | u32(b[2]) << 16 | u32(b[3]) << 24;
         return true;
     };
-    u32 magic = 0, count = 0;
-    std::optional<std::vector<Image>> out;
+    u32 magic = 0, count = 0, at = 8;
+    std::optional<std::vector<Entry>> out;
     if (u32_at(magic) && std::memcmp(&magic, "DCI2", 4) == 0 && u32_at(count) && count <= 0x10000) {
         out.emplace(count);
-        for (Image& im : *out) {
-            u32 wh, kind, bytes;
-            if (!u32_at(wh) || !u32_at(kind) || !u32_at(bytes)) {
+        for (size_t i = 0; i < count; ++i) {
+            Entry& e = (*out)[i];
+            u32 wh, kind, bytes, same = 0;
+            if (!u32_at(wh) || !u32_at(kind) || !u32_at(bytes) || (kind == kSame && (!u32_at(same) || same >= i))) {
                 out.reset();
                 break;
             }
-            im.width = wh & 0xffff, im.height = wh >> 16;
-            if (kind == kSame) {
-                u32 k;
-                if (!u32_at(k) || k >= out->size() || &(*out)[k] >= &im) {
-                    out.reset();
-                    break;
-                }
-                im.kind = (*out)[k].kind, im.data = (*out)[k].data;
-                continue;
-            }
-            im.kind = Kind(kind);
-            auto data = std::make_shared<Bytes>(bytes);
-            if (bytes && std::fread(data->data(), 1, bytes, f) != bytes) {
-                out.reset();
-                break;
-            }
-            if (bytes) im.data = std::move(data);
-            if (const u32 pad = (4 - bytes % 4) % 4) std::fseek(f, long(pad), SEEK_CUR);
+            if (kind == kSame) e = (*out)[same];
+            else e.kind = Kind(kind), e.at = bytes ? at + 12 : 0, e.bytes = bytes;
+            e.width = u16(wh & 0xffff), e.height = u16(wh >> 16);
+            const u32 padded = (bytes + 3) & ~3u;
+            at += 12 + padded;
+            if (kind != kSame && padded) std::fseek(f, long(padded), SEEK_CUR);
         }
     }
     std::fclose(f);
     return out;
+}
+
+std::shared_ptr<const Bytes> read_image(const std::string& path, const Entry& e) {
+    std::FILE* f = e.at ? std::fopen(path.c_str(), "rb") : nullptr;
+    if (!f) return nullptr;
+    auto data = std::make_shared<Bytes>(e.bytes);
+    const bool ok = !std::fseek(f, long(e.at), SEEK_SET) && std::fread(data->data(), 1, e.bytes, f) == e.bytes;
+    std::fclose(f);
+    return ok ? data : nullptr;
 }
 
 std::string path_for(const std::string& root, const std::string& vfs_path) {

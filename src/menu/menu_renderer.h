@@ -143,18 +143,30 @@ public:
 
 private:
     void draw_element(const Element& e, bool widget, const RenderOptions& ro, const SDL_FRect& dst);
-    void draw_element(const Element& e, const std::vector<SDL_Texture*>& textures, const ElementDraw& t,
+    // An image's texture; the Dreamcast's is made when first drawn and dropped once unused for kKeepDraws draws.
+    struct Slot {
+        SDL_Texture* tex = nullptr;
+        std::shared_ptr<const Bytes> held; // (Linux as the Dreamcast: its data, counted)
+        u32 used = 0;
+        bool tried = false;
+    };
+    using Slots = std::vector<Slot>;
+    void draw_element(const Element& e, const MenuScene* scene, Slots& textures, const ElementDraw& t,
                       const RenderOptions& ro, const SDL_FRect& dst);
+    SDL_Texture* texture(const MenuScene* scene, Slots& slots, size_t image);
+    static void drop(Slots& slots);
+    void drop_unused();
     void draw_effect(const ElementDraw& t, const SDL_FRect& dst);
-    const std::vector<SDL_Texture*>& textures_for(const MenuScene* scene);
-    std::vector<SDL_Texture*> upload(const MenuScene* scene);
+    Slots& textures_for(const MenuScene* scene);
+    Slots upload(const MenuScene* scene);
     void release();
 
     SDL_Renderer* r_;
     const MenuScene* scene_ = nullptr;
     const MenuScene* drawing_ = nullptr; // drawing_scene()
-    std::vector<SDL_Texture*> textures_;
-    std::map<const MenuScene*, std::vector<SDL_Texture*>> cache_;
+    Slots textures_;
+    std::map<const MenuScene*, Slots> cache_;
+    u32 draws_ = 0;
     TextDrawer text_ = draw_text_debug_font;
     WidgetDrawer widget_;
     WidgetDrawer widget_overlay_;

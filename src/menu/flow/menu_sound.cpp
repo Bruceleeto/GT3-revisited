@@ -1,5 +1,7 @@
 #include "menu/flow/menu_sound.h"
 
+#include "platform/dc_mimic.h"
+
 #include "audio/voice_mixer.h"
 #include "base/log.h"
 #include "formats/sound/spu.h"
@@ -12,6 +14,7 @@ namespace gt3r::menu::flow {
 bool MenuSounds::load(const Vfs& vfs) {
     effects_.clear();
     banks_.clear();
+    if (platform::dc_paths()) return false; // (no sound on the Dreamcast yet)
     auto inf = vfs.read("sound/se.inf");
     if (!inf) return false;
     try {
