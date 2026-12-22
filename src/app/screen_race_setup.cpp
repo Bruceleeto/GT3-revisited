@@ -31,6 +31,55 @@ namespace gt3r::race_screen {
 
 // Loads course, car, track and vehicle for the selected entries. `replay`
 // (optional) is played back instead of driving.
+// The database's parts are 235 cars' and a race has a few: the others' are let go before the course loads, and all read again
+// for a run that may have another car.
+void RaceScreen::fit_car_database(App& app, const Replay* replay) {
+    if (!platform::dc_paths() || !db_ok_ || !app.vfs()) return;
+    std::vector<u64> cars, parts;
+    auto car = [&](const std::string& label) {
+        if (const std::string base = race::exact_base_car(db_, label); !base.empty()) cars.push_back(db::id_hash(base));
+    };
+    auto source = [&](const std::optional<ExactCarSource>& s) {
+        if (!s) return;
+        car(s->label);
+        if (s->parts) parts.insert(parts.end(), s->parts->begin(), s->parts->end());
+    };
+    auto record = [&](const std::shared_ptr<const sim::exact::RaceRecord>& r) {
+        if (!r) return;
+        for (const sim::exact::StartEntry& e : r->entries) {
+            cars.push_back(e.eq.car);
+            parts.insert(parts.end(), e.eq.part.begin(), e.eq.part.end());
+        }
+    };
+    if (size_t(car_sel_) < cars_.size()) car(cars_[size_t(car_sel_)].label);
+    if (!preset_.car2.empty()) car(preset_.car2);
+    source(launch_source_), source(launch_source2_);
+    for (const std::string& o : race_opponents_) car(o);
+    for (const std::string& name : {race_event_, solo_event_, license_event_, preset_.event})
+        if (const data::Event* ev = name.empty() ? nullptr : db_.event(name)) {
+            for (const std::string& l : race::event_pool(db_, *ev)) car(l);
+            for (const std::string& l : ev->entries) car(l);
+        }
+    if (replay) {
+        record(replay->exact);
+        if (!replay->car2.empty()) car(replay->car2);
+        for (const std::string& o : replay->opponents) car(o);
+    }
+    record(replay_.exact), record(ghost_record_), record(best_run_record_), record(demo_record_);
+    // (The game's demonstrations and a resumed race name their cars later: every car.)
+    const bool all = attract_ || demo_ || preview_ || suspended_ || online_ || !theater_demo_.empty();
+    if (all ? !db_.has_every_car() : !db_.has_cars(cars, parts)) {
+        LOG_INFO("Race: another car: the whole car database again");
+        db_ok_ = db_.load(*app.vfs());
+        if (!db_ok_) return;
+        game::load_maker_countries([&](const std::string& p) { return app.vfs()->read(p); }, db_);
+    }
+    if (!all && db_.has_every_car()) {
+        db_.keep_cars(std::move(cars), parts);
+        LOG_INFO("Race: the car database cut to this run's cars");
+    }
+}
+
 void RaceScreen::start(App& app, const Replay* replay) {
     error_.clear();
     engine_banks_.clear(); // read again for each start (players still holding a bank keep it)
@@ -100,6 +149,7 @@ void RaceScreen::start(App& app, const Replay* replay) {
         error_ = "The time trial needs the 3D renderer (GPU unavailable)";
         return;
     }
+    fit_car_database(app, replay);
     const CourseEntry& ce = courses_[size_t(course_sel_)];
     const CarEntry& ca = cars_[size_t(car_sel_)];
     Uint64 t0 = SDL_GetPerformanceCounter();
@@ -831,6 +881,7 @@ bool RaceScreen::build_vehicle(App& app) {
         time_limit_ = 0;
         if (const data::Event* sev = db_.event(race_event_)) {
             EventStart es = event_start(*sev);
+    fit_car_database(app);
             music_start_type_ = es.type;
             // Demo races (start type 0 with a speed): every car starts moving, no countdown.
             demo_start_kmh_ = es.type == 0 && es.initial_kmh > 0 ? es.initial_kmh : 0.0f;

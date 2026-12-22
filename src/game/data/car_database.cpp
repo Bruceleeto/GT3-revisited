@@ -132,6 +132,8 @@ bool CarDatabase::load(const Reader& read, std::optional<std::string> suffix_opt
                               : suffix == "_us" ? Language::US
                                                 : region_data(read).default_language());
     extra_records_.clear();
+    kept_cars_.clear();
+    kept_parts_.clear();
     mod_cars_.clear();
     mod_makers_.clear();
     mod_courses_.clear();
@@ -253,6 +255,84 @@ void CarDatabase::us_medal_times(const Reader& read) {
         ++n;
     }
     LOG_INFO("CarDatabase: the US medal times for %d events (database/paramdb_us.db)", n);
+}
+
+// The tables whose records are one car's parts (u64 car at +8), but the bodies: model_of reads any car's.
+static bool per_car(TableId t) {
+    return (t <= TableId::Lsd && t != TableId::Steer && t != TableId::RacingModify) || t == TableId::FrontTire || t == TableId::RearTire;
+}
+
+bool CarDatabase::has_cars(const std::vector<u64>& cars, const std::vector<u64>& parts) const {
+    if (kept_cars_.empty()) return true;
+    for (const u64 c : cars)
+        if (record(TableId::Car, c) && !std::binary_search(kept_cars_.begin(), kept_cars_.end(), c)) return false;
+    for (const u64 p : parts) {
+        bool found = p == 0 || std::binary_search(kept_parts_.begin(), kept_parts_.end(), p); // (asked for: here if it exists)
+        for (size_t t = 0; !found && t < tables_.size(); ++t) found = by_id_[t].find(p) != nullptr;
+        if (!found) return false;
+    }
+    return true;
+}
+
+void CarDatabase::keep_cars(std::vector<u64> cars, const std::vector<u64>& parts) {
+    auto settle = [](std::vector<u64>& v) {
+        std::sort(v.begin(), v.end());
+        v.erase(std::unique(v.begin(), v.end()), v.end());
+    };
+    auto has = [](const std::vector<u64>& v, u64 id) { return std::binary_search(v.begin(), v.end(), id); };
+    settle(cars);
+    if (cars.empty()) return;
+    // The parts the cars and their variants name (a variant may be fitted with another car's).
+    std::vector<u64> fitted = parts;
+    for (const Car& c : cars_)
+        if (has(cars, rd64(c.bytes, 0))) fitted.insert(fitted.end(), c.parts.begin(), c.parts.end());
+    for (const auto* list : {&variants_, &arcade_})
+        for (const CarVariant& v : *list)
+            if (has(cars, rd64(v.bytes, 8))) fitted.insert(fitted.end(), v.parts.begin(), v.parts.end());
+    settle(fitted);
+    kept_parts_ = parts;
+    settle(kept_parts_);
+    auto keeps = [&](TableId t, ByteSpan r) {
+        if (!per_car(t) || r.size() < 16) return true;
+        const u64 car = rd64(r, 8);
+        return has(cars, car) || has(fitted, rd64(r, 0)) || !record(TableId::Car, car); // (no car's: a shared part)
+    };
+    std::array<std::vector<bool>, size_t(TableId::Count)> stays;
+    size_t bytes = 0;
+    for (size_t t = 0; t < tables_.size(); ++t)
+        for (const ByteSpan r : tables_[t].records) {
+            stays[t].push_back(keeps(TableId(t), r));
+            if (stays[t].back()) bytes += r.size();
+        }
+    // Their records in one block, and every id in them (8-byte words) for the names.
+    Bytes kept;
+    kept.reserve(bytes);
+    std::vector<u64> ids;
+    for (size_t t = 0; t < tables_.size(); ++t) {
+        std::vector<ByteSpan> rows;
+        rows.reserve(size_t(std::count(stays[t].begin(), stays[t].end(), true)));
+        for (size_t i = 0; i < stays[t].size(); ++i) {
+            if (!stays[t][i]) continue;
+            const ByteSpan r = tables_[t].records[i];
+            for (size_t at = 0; at + 8 <= r.size(); at += 8) ids.push_back(rd64(r, at));
+            const size_t at = kept.size();
+            kept.insert(kept.end(), r.begin(), r.end());
+            rows.push_back(ByteSpan(kept).subspan(at, r.size()));
+        }
+        tables_[t].records = std::move(rows);
+        std::vector<std::pair<u64, u32>> index;
+        index.reserve(tables_[t].size());
+        for (size_t r = 0; r < tables_[t].size(); ++r) index.emplace_back(tables_[t].id_of(r), u32(r));
+        std::stable_sort(index.begin(), index.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        index.erase(std::unique(index.begin(), index.end(), [](const auto& a, const auto& b) { return a.first == b.first; }), index.end());
+        by_id_[t].v = std::move(index);
+        settle(ids);
+    }
+    paramdb_ = std::move(kept);
+    extra_records_.clear();
+    names_.keep(ids);
+    kept_cars_ = std::move(cars);
+    decode();
 }
 
 size_t CarDatabase::place_of(TableId t) const {

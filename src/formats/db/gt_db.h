@@ -46,6 +46,7 @@ class IdIndex {
 public:
     static IdIndex parse(ByteSpan data);
     std::optional<u32> find(u64 code) const;
+    std::vector<std::pair<u64, u32>>& entries() { return map_; } // (sorted by code: IdNames::keep)
     size_t size() const { return map_.size(); }
     // (sorted by code, the first of a code kept: one block, not a node per entry)
 
@@ -79,6 +80,8 @@ public:
     void add(std::string_view label) { extra_.emplace(id_hash(label), std::string(label)); }
     // Empty when unknown.
     std::string name(u64 code) const;
+    // Only the names of these codes from now on (sorted); the ones add() gave stay.
+    void keep(const std::vector<u64>& codes);
     bool empty() const { return index_.size() == 0 && extra_.empty(); }
 
 private:

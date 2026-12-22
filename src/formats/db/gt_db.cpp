@@ -107,6 +107,31 @@ void IdNames::load(ByteSpan iddb, ByteSpan stdb) {
     count_ = count;
 }
 
+void IdNames::keep(const std::vector<u64>& codes) {
+    std::vector<std::pair<u64, u32>> kept;
+    Bytes text;
+    for (const u64 c : codes)
+        if (const auto i = index_.find(c); i && *i < count_) {
+            const u32 off = rd32(strings_, 16 + size_t(*i) * 4);
+            kept.emplace_back(c, u32(text.size()));
+            text.insert(text.end(), strings_.begin() + off, strings_.begin() + off + 2 + rd16(strings_, off));
+        }
+    // An STDB of them: its header, the strings' offsets, the strings.
+    const size_t head = 16 + kept.size() * 4;
+    Bytes d(head + text.size());
+    std::copy(strings_.begin(), strings_.begin() + 4, d.begin());
+    auto put = [&d](size_t at, u32 v) {
+        for (int b = 0; b < 4; ++b) d[at + size_t(b)] = u8(v >> (8 * b));
+    };
+    put(4, u32(kept.size()));
+    for (size_t i = 0; i < kept.size(); ++i) put(16 + i * 4, u32(head) + kept[i].second), kept[i].second = u32(i);
+    std::copy(text.begin(), text.end(), d.begin() + ptrdiff_t(head));
+    count_ = u32(kept.size());
+    kept.shrink_to_fit();
+    index_.entries() = std::move(kept);
+    strings_ = std::move(d);
+}
+
 std::string IdNames::name(u64 code) const {
     if (auto i = index_.find(code)) {
         if (*i >= count_) return {}; // (StringTable::at)

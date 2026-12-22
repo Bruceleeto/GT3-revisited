@@ -381,6 +381,13 @@ public:
     bool load(const Reader& read, std::optional<std::string> suffix = std::nullopt);
     bool load(const Vfs& vfs, std::optional<std::string> suffix = std::nullopt);
     bool load(const Volume& vol, std::optional<std::string> suffix = std::nullopt);
+    // Only these cars' parts from now on (a race: the Dreamcast's memory). The parts of the other cars go, with their
+    // names: three quarters of the database. Kept whole: every table but the parts', and the parts in `parts` or fitted
+    // to one of `cars` or its variants. Pointers to records and to decoded rows are no longer valid. load() brings all back.
+    void keep_cars(std::vector<u64> cars, const std::vector<u64>& parts);
+    // Whether the parts of these cars, and these parts, are here.
+    bool has_every_car() const { return kept_cars_.empty(); }
+    bool has_cars(const std::vector<u64>& cars, const std::vector<u64>& parts) const;
     const std::string& error() const { return error_; }
     // The player's message for a failed load: "This disc's car database isn't supported yet" when the database is there but
     // laid out otherwise than GT3's (another game on the engine), else error().
@@ -510,6 +517,7 @@ private:
     std::string id_label(ByteSpan r, size_t off) const { return label(rd64(r, off)); }
 
     Bytes paramdb_;
+    std::vector<u64> kept_cars_, kept_parts_; // keep_cars' (sorted); no cars: every car
     std::array<db::Table, size_t(TableId::Count)> tables_;
     std::array<TableId, size_t(TableId::Count)> layout_{}; // file place -> TableId
     // Each table's records by id (sorted, the first record of an id kept), as a map would hold them in one block each.

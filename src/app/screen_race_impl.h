@@ -355,6 +355,7 @@ private:
     void restart(bool built = false); // built: build_vehicle has just made this run's race
     void drop_vehicle();
     bool build_vehicle(App& app);
+    void fit_car_database(App& app, const Replay* replay = nullptr); // the Dreamcast: only the parts of the cars this run can have
     ReplayBattle live_battle(App& app) const;
     void reset_run_state();
     // Engine condition (physics §10.3): every live run starts with run_condition_ (the
