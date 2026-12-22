@@ -52,7 +52,7 @@ struct Set {
     dcm_set n;
     dcm_group* g;
     dcm_strip* s;
-    Pv* v;
+    Pv** v;           // per group: its vertices, each group's on their own (no room in 16 MB for a course's in one piece)
     Grid* grid;       // per group
     uint32_t* colour; // the set's colours (ARGB)
     uint8_t* lists;   // per group: bit k, it has strips for list k (OP, PT, TR)
@@ -198,6 +198,11 @@ template <class T> bool keep(T*& to, const std::vector<T>& v) {
     return true;
 }
 
+void free_verts(Set& d) {
+    for (uint32_t gi = 0; d.v && gi < d.n.ngroups; ++gi) std::free(d.v[gi]);
+    std::free(d.v), d.v = nullptr;
+}
+
 // A car's set made into points, corners and blocks from its vertices, which go.
 bool make_blocks(Set& d) {
     std::vector<Point> points;
@@ -226,7 +231,7 @@ bool make_blocks(Set& d) {
                     Block& b = blocks.back();
                     const size_t before = points.size();
                     for (uint32_t i = at; i < at + s.len; ++i) {
-                        const Pv& v = d.v[i];
+                        const Pv& v = d.v[gi][i - g.first_vert];
                         const uint32_t argb = d.colour[v.colour & (LAST - 1)];
                         Point p{{v.p[0], v.p[1], v.p[2]}, {uint8_t(argb), uint8_t(argb >> 8), uint8_t(argb >> 16), uint8_t(argb >> 24)}};
                         if (!plain)
@@ -259,8 +264,8 @@ bool make_blocks(Set& d) {
                 of[si] = uint16_t(blocks.size() - 1);
             }
         }
-    std::free(d.v), std::free(d.normal), std::free(d.colour);
-    d.v = nullptr, d.normal = nullptr, d.colour = nullptr;
+    free_verts(d), std::free(d.normal), std::free(d.colour);
+    d.normal = nullptr, d.colour = nullptr;
     if (most > g_points_room) {
         std::free(g_points);
         g_points_room = 0;
@@ -277,7 +282,7 @@ extern "C" void dc_course_free(dc_course* c) {
         if (c->tex[i].vram) pvr_mem_free(c->tex[i].vram);
     std::free(c->tex), std::free(c->probe), std::free(c->mat), std::free(c->vis);
     for (Set& s : c->set)
-        std::free(s.g), std::free(s.s), std::free(s.v), std::free(s.grid), std::free(s.colour), std::free(s.lists), std::free(s.seen), std::free(s.normal),
+        free_verts(s), std::free(s.g), std::free(s.s), std::free(s.grid), std::free(s.colour), std::free(s.lists), std::free(s.seen), std::free(s.normal),
             std::free(s.point), std::free(s.corner), std::free(s.block), std::free(s.block_of);
     std::free(c);
 }
@@ -343,7 +348,7 @@ static dc_course* load(const char* path, bool car) {
         if (!read_all(f, &d.n, sizeof d.n)) goto fail;
         d.g = static_cast<dcm_group*>(std::malloc(sizeof(dcm_group) * d.n.ngroups + 1));
         d.s = static_cast<dcm_strip*>(std::malloc(sizeof(dcm_strip) * d.n.nstrips + 1));
-        d.v = static_cast<Pv*>(std::malloc(sizeof(Pv) * d.n.nverts + 1));
+        d.v = static_cast<Pv**>(std::calloc(d.n.ngroups + 1, sizeof(Pv*)));
         d.grid = static_cast<Grid*>(std::malloc(sizeof(Grid) * d.n.ngroups + 1));
         d.lists = static_cast<uint8_t*>(std::calloc(d.n.ngroups + 1, 1));
         d.seen = static_cast<uint8_t*>(std::calloc(d.n.ngroups + 1, 1));
@@ -356,13 +361,17 @@ static dc_course* load(const char* path, bool car) {
             std::vector<dcm_vert> in;
             std::vector<uint32_t> colours;
             std::vector<std::pair<uint32_t, uint16_t>> index;
+            uint32_t most = 0;
+            for (uint32_t gi = 0; gi < d.n.ngroups; ++gi) most = std::max(most, std::min(d.g[gi].nverts, d.n.nverts));
+            in.reserve(most);
             for (uint32_t gi = 0; gi < d.n.ngroups; ++gi) {
                 const dcm_group& g = d.g[gi];
                 if (size_t(g.first_vert) + g.nverts > d.n.nverts) goto fail;
                 in.resize(g.nverts);
+                if (!(d.v[gi] = static_cast<Pv*>(std::malloc(sizeof(Pv) * g.nverts + 1)))) goto fail;
                 if (std::fseek(f, base + long(g.first_vert) * long(sizeof(dcm_vert)), SEEK_SET) ||
                     !read_all(f, in.data(), sizeof(dcm_vert) * g.nverts) ||
-                    !pack_group(in.data(), g.nverts, g, d.grid[gi], d.v + g.first_vert, colours, index))
+                    !pack_group(in.data(), g.nverts, g, d.grid[gi], d.v[gi], colours, index))
                     goto fail;
             }
             if (std::fseek(f, base + long(d.n.nverts) * long(sizeof(dcm_vert)), SEEK_SET)) goto fail;
@@ -374,12 +383,12 @@ static dc_course* load(const char* path, bool car) {
                 goto fail;
         }
         for (uint32_t gi = 0; gi < d.n.ngroups; d.any |= d.lists[gi], ++gi)
-            for (uint32_t si = 0, at = d.g[gi].first_vert; si < d.g[gi].nstrips; ++si) {
+            for (uint32_t si = 0, at = 0; si < d.g[gi].nstrips; ++si) {
                 const dcm_strip& s = d.s[d.g[gi].first_strip + si];
                 const uint8_t fl = s.flags;
                 at += s.len;
-                if (!s.len || at > d.n.nverts) goto fail;
-                d.v[at - 1].colour |= LAST;
+                if (!s.len || at > d.g[gi].nverts) goto fail;
+                d.v[gi][at - 1].colour |= LAST;
                 d.lists[gi] |= uint8_t(1u << (fl & DCM_STRIP_BLEND ? TR : fl & DCM_STRIP_ALPHA_TEST ? PT : OP));
             }
         if (car && !make_blocks(d)) goto fail;
@@ -773,7 +782,7 @@ void draw_set(const dc_course* c, const Set& d, const float m[12], int list, boo
         const float uvs = gr.uv_step;
         const bool fogged = seen & FOGGED, whole = !(seen & (SIDES | CUT)), ahead = !(seen & CUT);
         int loaded = 0; // the matrix unit: 1 load_matrix's, 2 screen_matrix's
-        const Pv* v = d.v + g.first_vert;
+        const Pv* v = d.v[gi];
         const int8_t(*nb)[4] = d.normal ? d.normal + g.first_vert : nullptr;
         const dcm_strip* sp = d.s + g.first_strip;
         for (unsigned si = 0, n; si < g.nstrips; ++si, v += n, nb += nb ? n : 0) {

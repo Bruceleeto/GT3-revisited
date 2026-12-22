@@ -68,7 +68,7 @@ void dc_hold_drawn(const std::string& course, const std::vector<std::string>& ca
             // a car's: 6-byte corners and some 0.68 10-byte points each, its strips' blocks)
             dcm_set n;
             if (!(ok = std::fread(&n, sizeof n, 1, f) == 1)) break;
-            bytes += n.ngroups * (sizeof(dcm_group) + 21) + n.nstrips * (sizeof(dcm_strip) + (car ? 2 : 0)) + size_t(n.nverts) * (car ? 13 : n.normals ? 16 : 12);
+            bytes += n.ngroups * (sizeof(dcm_group) + (car ? 21 : 37)) + n.nstrips * (sizeof(dcm_strip) + (car ? 2 : 0)) + size_t(n.nverts) * (car ? 13 : n.normals ? 16 : 12);
             ok = !std::fseek(f, long(n.ngroups * sizeof(dcm_group) + n.nstrips * sizeof(dcm_strip) + n.nverts * (sizeof(dcm_vert) + (n.normals ? 4 : 0))), SEEK_CUR);
         }
         std::fclose(f);
