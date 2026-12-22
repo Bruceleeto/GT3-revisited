@@ -86,7 +86,7 @@ ifeq ($(PLATFORM),dc)
   CPPFLAGS := -D_GLIBCXX_USE_C99_STDIO=1 -D_GLIBCXX_USE_C99_STDLIB=1 -DGT3R_BUILD_CONFIG='"$(CONFIG)"' -DGT3R_GLES=1 \
     -Isrc -I$(GEN) -isystem build/dc/sdlinc -isystem third_party/khronos -isystem third_party/stb -isystem third_party/sh4zam/include
   CXXFLAGS := -std=gnu++23 $(OPT) -fno-lto -ffunction-sections -fdata-sections -Wall -Wno-unused-parameter -Wno-format -Wno-sign-compare -MMD -MP
-  LDLIBS   := -fno-lto -Wl,--gc-sections -lz -lpthread -lm
+  LDLIBS   := -fno-lto -Wl,--gc-sections -Wl,-Map,$(BUILD)/gt3r.map -lz -lpthread -lm
 endif
 
 # ---- sources -----------------------------------------------------------------
@@ -122,6 +122,15 @@ DC_PC_ONLY := $(addprefix src/app/,screen_event_creator.cpp screen_online.cpp on
   screen_model_viewer.cpp screen_cars.cpp screen_menu.cpp screen_browser.cpp screen_touch_editor.cpp screen_sound.cpp \
   screen_text.cpp screen_courses.cpp device_test.cpp video_export.cpp screen_jukebox.cpp screen_file_browser.cpp \
   updates.cpp presence.cpp gles_probe.cpp screen_settings.cpp screen_setup.cpp screen_suspended.cpp)
+# Online play (none on the Dreamcast).
+DC_PC_ONLY += $(filter-out src/net/protocol.cpp,$(wildcard src/net/*.cpp)) src/app/screen_race_online.cpp
+# Mods and the player's own content (none on the Dreamcast).
+DC_PC_ONLY += $(addprefix src/,vfs/mod_archive.cpp vfs/mod_manifest.cpp vfs/mod_wheels.cpp game/mod_package.cpp \
+  game/livery_package.cpp game/gt_mode_mods.cpp game/data/mod_car_dealer.cpp game/data/mod_cars.cpp game/data/mod_events.cpp \
+  formats/model/gltf.cpp formats/model/gltf_export.cpp formats/model/livery_transfer.cpp formats/course/course_glb.cpp \
+  formats/course/layout_glb.cpp formats/course/road_glb.cpp formats/course/course_native.cpp formats/texture_pack.cpp \
+  formats/pcsx2_textures.cpp race/custom_music.cpp audio/music_file.cpp audio/vorbis_decoder.cpp race/custom_paints.cpp \
+  race/livery_template.cpp)
 DC_GAME_SRC := $(filter-out src/platform/dcsim/% src/app/main.cpp $(DC_PC_ONLY),$(ENGINE) $(APP))
 DC_GAME_OWN := $(filter-out src/platform/dc/main_dc.cpp,$(DC_SRC)) src/app/main.cpp # (main: KOS asks after the archive)
 DC_ELF := $(BUILD)/gt3r.elf

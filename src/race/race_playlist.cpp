@@ -5,7 +5,7 @@
 #include <algorithm>
 #include <cinttypes>
 #include <cstdio>
-#include <sstream>
+#include "base/text_stream.h"
 
 namespace gt3r::race {
 
@@ -122,7 +122,7 @@ int RacePlaylist::track_index(u64 id, const std::vector<u64>& group) {
 }
 
 std::string RacePlaylist::to_text() const {
-    std::ostringstream o;
+    TextOut o;
     o << "1 " << cursor_ << ' ' << int(shuffle_) << ' ' << int(none_) << ' ' << seed_;
     for (const Song& s : songs_) {
         char b[48];
@@ -133,7 +133,7 @@ std::string RacePlaylist::to_text() const {
 }
 
 std::optional<RacePlaylist> RacePlaylist::from_text(std::string_view text, size_t limit) {
-    std::istringstream in{std::string(text)};
+    TextIn in{std::string(text)};
     int version = 0;
     unsigned cursor = 0, shuffle = 0, none = 0, seed = 0;
     if (!(in >> version >> cursor >> shuffle >> none >> seed) || version != 1 || cursor > 0xFFFF || shuffle > 1 ||

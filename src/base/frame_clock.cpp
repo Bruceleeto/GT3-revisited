@@ -20,7 +20,18 @@ u64 now_ns() { return g_fixed.load(std::memory_order_relaxed) ? g_ns.load(std::m
 
 u64 counter() { return now_ns(); }
 
-u32 random_seed() { return g_fixed.load(std::memory_order_relaxed) ? 0x6A09E667u : std::random_device{}(); }
+u32 entropy() {
+#ifdef _arch_dreamcast
+    static std::atomic<u64> n{0};
+    u64 x = (u64(std::chrono::steady_clock::now().time_since_epoch().count()) + n.fetch_add(0x632BE59BD9B4E019ull)) *
+            0x9E3779B97F4A7C15ull;
+    return u32(x >> 32) ^ u32(x);
+#else
+    return std::random_device{}();
+#endif
+}
+
+u32 random_seed() { return g_fixed.load(std::memory_order_relaxed) ? 0x6A09E667u : entropy(); }
 
 bool fixed() { return g_fixed.load(std::memory_order_relaxed); }
 

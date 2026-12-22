@@ -1,6 +1,6 @@
 #include "base/screen_stack.h"
 
-#if defined(__GNUC__) || defined(__clang__)
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(_arch_dreamcast)
 #include <cxxabi.h>
 #endif
 #include <cstdlib>
@@ -9,7 +9,22 @@ namespace gt3r {
 
 std::string class_name(const std::type_info& t) {
     std::string name = t.name();
-#if defined(__GNUC__) || defined(__clang__)
+#if defined(_arch_dreamcast)
+    // (no demangler in the program: the mangled name's last name, "N4gt3r12_GLOBAL__N_19HubScreenE" -> HubScreen)
+    {
+        const char* p = name.c_str();
+        if (*p == 'N') ++p;
+        std::string last;
+        while (*p >= '0' && *p <= '9') {
+            char* end = nullptr;
+            const unsigned long n = std::strtoul(p, &end, 10);
+            if (std::char_traits<char>::length(end) < n) break;
+            last.assign(end, n);
+            p = end + n;
+        }
+        if (!last.empty()) return last;
+    }
+#elif defined(__GNUC__) || defined(__clang__)
     int status = 0;
     if (char* d = abi::__cxa_demangle(t.name(), nullptr, nullptr, &status)) {
         if (status == 0) name = d;

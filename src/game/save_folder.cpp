@@ -101,10 +101,12 @@ SaveFolderCopy copy_save_folder(const std::string& from, const std::string& to) 
 bool same_save_folder(const std::string& a, const std::string& b) {
     if (a.empty() || b.empty()) return false;
     if (platform::is_document_tree_path(a) || platform::is_document_tree_path(b)) return with_sep(a) == with_sep(b);
+#ifndef _arch_dreamcast // (no std::filesystem there: the names alone)
     namespace fs = std::filesystem;
     auto path = [](const std::string& s) { return fs::path(std::u8string(s.begin(), s.end())); };
     std::error_code ec;
     if (fs::equivalent(path(a), path(b), ec) && !ec) return true;
+#endif
     std::string x = with_sep(a), y = with_sep(b);
     std::replace(x.begin(), x.end(), '\\', '/');
     std::replace(y.begin(), y.end(), '\\', '/');

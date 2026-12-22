@@ -12,6 +12,10 @@
 #include "app/updates.h"
 #include "app/video_export.h"
 
+#include <cstdio>
+#include <cstdlib>
+#include <exception>
+
 namespace gt3r {
 
 namespace {
@@ -114,4 +118,46 @@ void App::device_test_scale(double, double) {}
 void App::poll_device_test() {}
 void App::load_device_result() {}
 
+} // namespace gt3r
+
+// std::terminate's message without libstdc++'s verbose handler (it brings the 62 KB demangler).
+namespace __gnu_cxx {
+void __verbose_terminate_handler() {
+    try {
+        if (std::exception_ptr e = std::current_exception()) std::rethrow_exception(e);
+        std::printf("terminate called without an exception\n");
+    } catch (const std::exception& e) {
+        std::printf("terminate called after an exception: %s\n", e.what());
+    } catch (...) {
+        std::printf("terminate called after an exception\n");
+    }
+    std::abort();
+}
+} // namespace __gnu_cxx
+
+// Online play (Makefile DC_PC_ONLY): never started on the Dreamcast, so a race is never online.
+#include "app/screen_race_impl.h"
+#include "net/join_link.h"
+#include "net/session.h"
+#include "net/update_check.h"
+
+namespace gt3r {
+namespace net {
+Session& online() { std::abort(); } // (online_ is never set)
+void Session::poll() {}
+void Session::retire() {}
+bool is_join_link(std::string_view) { return false; }
+bool hand_over_join_link(const std::string&, int) { return false; }
+JoinLinkInbox& join_links() { std::abort(); } // (is_join_link is never true)
+void JoinLinkInbox::add(std::string) {}
+VersionCheck::~VersionCheck() = default;
+} // namespace net
+namespace race_screen {
+void RaceScreen::configure_online_field(race::FieldConfig&) {}
+bool RaceScreen::online_update(App&, double) { return false; }
+int RaceScreen::online_ticks(int n) { return n; }
+void RaceScreen::online_before_step(double) {}
+void RaceScreen::online_after_step() {}
+int RaceScreen::online_finish_position() const { return 0; }
+} // namespace race_screen
 } // namespace gt3r

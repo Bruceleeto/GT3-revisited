@@ -1,3 +1,4 @@
+#include "base/frame_clock.h"
 #include "race/field.h"
 #include "race/exact_field.h"
 
@@ -72,7 +73,7 @@ std::vector<int> shuffle_grid_places(int opponents, u32 seed) {
     return shuffle_grid_places(opponents, rng);
 }
 
-u32 shuffle_grid_seed() { return u32(std::random_device{}()); }
+u32 shuffle_grid_seed() { return frame_clock::entropy(); }
 
 bool ranks_ahead(const RaceField::Standing& a, const RaceField::Standing& b) {
     if (a.laps != b.laps) return a.laps > b.laps;

@@ -11,7 +11,7 @@
 #include <cstring>
 #include <map>
 #include <set>
-#include <sstream>
+#include "base/text_stream.h"
 
 namespace gt3r::race::suspend {
 
@@ -73,9 +73,9 @@ bool assign_settings(sim::CarSettings& s, const std::vector<s32>& v) {
 }
 
 std::vector<std::string> lines_of(const std::string& text) {
-    std::istringstream in(text);
+    TextIn in(text);
     std::vector<std::string> out;
-    for (std::string line; std::getline(in, line);) out.push_back(line);
+    for (std::string line; getline(in, line);) out.push_back(line);
     return out;
 }
 
@@ -87,7 +87,7 @@ std::string key_of(std::string line) {
 }
 
 std::string second_token(const std::string& line) {
-    std::istringstream in(line);
+    TextIn in(line);
     std::string a, b;
     in >> a >> b;
     return b;
@@ -365,7 +365,7 @@ std::vector<std::string> capture_career_delta(const std::string& base_text, cons
         bool present = false;
         for (const std::string& line : live)
             if (key_of(line) == "license") {
-                std::istringstream ls(line);
+                TextIn ls(line);
                 std::string k;
                 int lic = -1, test = -1;
                 ls >> k >> lic >> test;
@@ -451,7 +451,7 @@ std::string apply_career_delta(const std::string& base_text, const std::vector<s
     std::vector<std::string> license_rows;
     for (const std::string& x : licenses) {
         int lic = -1, test = -1;
-        std::istringstream ls(x);
+        TextIn ls(x);
         std::string k;
         ls >> k;
         if (k == "-") {
@@ -464,7 +464,7 @@ std::string apply_career_delta(const std::string& base_text, const std::vector<s
         out.erase(std::remove_if(out.begin(), out.end(), [&](const std::string& line) {
                       if (key_of(line) != "license") return false;
                       int a = -1, b = -1;
-                      std::istringstream q(line);
+                      TextIn q(line);
                       std::string kk;
                       q >> kk >> a >> b;
                       return a == lic && b == test;

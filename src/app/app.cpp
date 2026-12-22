@@ -95,6 +95,9 @@ const SDL_DialogFileFilter kDiscFilters[] = {
 // Android's content:// are kept as they are.
 std::string absolute_disc_path(const std::string& path) {
     if (path.empty() || path.find("://") != std::string::npos) return path;
+#ifdef _arch_dreamcast // (always absolute there, and no std::filesystem)
+    return path;
+#else
     std::error_code ec;
     std::filesystem::path p(std::u8string(path.begin(), path.end())); // UTF-8 on every platform
     if (p.is_absolute()) return path;
@@ -102,6 +105,7 @@ std::string absolute_disc_path(const std::string& path) {
     if (ec) return path;
     const std::u8string out = abs.lexically_normal().u8string();
     return std::string(out.begin(), out.end());
+#endif
 }
 
 

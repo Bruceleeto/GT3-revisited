@@ -20,7 +20,7 @@
 #include <cstring>
 #include <ctime>
 #include <memory>
-#include <sstream>
+#include "base/text_stream.h"
 
 namespace gt3r::game {
 
@@ -96,9 +96,9 @@ std::vector<int*> settings_fields(sim::CarSettings& s) {
 // A settings / ssettings line's values, settings_fields() order. A save from before a field
 // was added has fewer (the rest keep their defaults), one from a newer build more (ignored).
 // False on a value that is not a number.
-bool read_settings(std::istream& in, sim::CarSettings& s) {
+bool read_settings(TextIn& in, sim::CarSettings& s) {
     for (int* v : settings_fields(s)) {
-        if ((in >> std::ws).eof()) return true;
+        if ((in >> text_ws).eof()) return true;
         if (!(in >> *v)) return false;
     }
     return true;
@@ -352,7 +352,7 @@ Bytes default_ps2_options(const GtData& data) {
 } // namespace
 
 std::string save_to_text(const GameState& s) {
-    std::ostringstream o;
+    TextOut o;
     o.precision(12);
     o << kMagic << " " << kSaveVersion << "\n";
     o << "credits " << s.credits << "\n";
@@ -446,11 +446,11 @@ std::string save_to_text(const GameState& s) {
 }
 
 GameState load_from_text(const std::string& text) {
-    std::istringstream in(text);
+    TextIn in(text);
     std::string line;
-    if (!std::getline(in, line)) throw FormatError("gtmode save: empty");
+    if (!getline(in, line)) throw FormatError("gtmode save: empty");
     {
-        std::istringstream h(line);
+        TextIn h(line);
         std::string magic;
         int version = 0;
         h >> magic >> version;
@@ -465,8 +465,8 @@ GameState load_from_text(const std::string& text) {
     GameState s;
     GarageCar* car = nullptr;
     bool ended = false;
-    while (std::getline(in, line)) {
-        std::istringstream l(line);
+    while (getline(in, line)) {
+        TextIn l(line);
         std::string key;
         if (!(l >> key)) continue;
         auto need = [&](bool ok) {

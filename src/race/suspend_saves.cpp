@@ -1,3 +1,4 @@
+#include "base/frame_clock.h"
 #include "race/suspend_saves.h"
 
 #include "base/file.h"
@@ -79,9 +80,8 @@ std::string SuspendSaves::stamp() const {
 }
 
 u64 new_run_id() {
-    std::random_device random;
     u64 id = 0;
-    while (id == 0) id = u64(random()) << 32 | u64(random());
+    while (id == 0) id = u64(frame_clock::entropy()) << 32 | u64(frame_clock::entropy());
     return id;
 }
 

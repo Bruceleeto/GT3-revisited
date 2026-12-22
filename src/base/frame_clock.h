@@ -15,6 +15,8 @@ u64 now_ns();
 u64 counter();
 // A seed for a random generator: std::random_device, or a constant with fixed steps.
 u32 random_seed();
+// 32 bits as std::random_device gives them (not fixed by the frame clock); the Dreamcast has none: the clock, mixed.
+u32 entropy();
 
 bool fixed();
 // From now on fixed steps (App::init, --shot).
