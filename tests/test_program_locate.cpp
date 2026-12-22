@@ -394,7 +394,7 @@ TEST(program_locate_other_builds) {
                     (void)ex::RaceCourse::load(ByteSpan(file.data(), file.size()), *pd);
                     ++read;
                 } catch (const std::exception& x) {
-                    if (course_error.empty()) course_error = e.path + ": " + x.what();
+                    if (course_error.empty()) course_error = std::string(e.path) + ": " + x.what();
                 }
             }
             std::printf("    course files: %d of %d read by the exact core%s%s\n", read, courses, course_error.empty() ? "" : "; ",

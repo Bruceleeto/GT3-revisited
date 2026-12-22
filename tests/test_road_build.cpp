@@ -282,7 +282,7 @@ TEST(road_build_disc_own_road) {
         }
 
         // Every segment reshaped: the same answers (one region's files; the others' are mostly the same files).
-        const std::string folder = e.path.substr(0, e.path.rfind('/'));
+        const std::string folder(e.path.substr(0, e.path.rfind('/')));
         if (region.empty()) region = folder;
         if (folder != region) continue;
         RoadBuildReport report;

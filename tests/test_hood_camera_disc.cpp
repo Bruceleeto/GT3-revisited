@@ -150,7 +150,7 @@ TEST(hood_camera_all_models_disc) {
         for (size_t folder = 0; folder < folders.size(); ++folder) {
             std::string prefix = folders[folder];
             if (!entry.path.starts_with(prefix)) continue;
-            std::string name = entry.path.substr(prefix.size());
+            std::string name(entry.path.substr(prefix.size()));
             if (name.empty() || name[0] == '.' || name.find('/') != std::string::npos) continue;
             if (entry.size == 0) {
                 ++empty_placeholders[folder];
@@ -170,7 +170,7 @@ TEST(hood_camera_all_models_disc) {
             Bytes bytes = disc->volume().read(*entry);
             CHECK(CarFile::is_car(bytes));
             if (!CarFile::is_car(bytes)) throw FormatError("not a car file");
-            std::string model = entry->path.substr(std::string(folders[folder]).size());
+            std::string model(entry->path.substr(std::string(folders[folder]).size()));
             std::optional<WheelSpec> wheels = wheel_spec_from_database(db, model);
             if (!wheels) {
                 ++without_spec[folder];

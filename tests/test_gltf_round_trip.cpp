@@ -479,7 +479,7 @@ TEST(gltf_course_round_trip_disc) {
             continue;
         }
         if (!gtm1::Gtm1::is_gtm1(file.section(data, course::kSlotScenery))) continue;
-        const std::string name = e.path.substr(e.path.find_last_of('/') + 1);
+        const std::string name(e.path.substr(e.path.find_last_of('/') + 1));
         std::string ini;
         const Bytes glb = course::export_course_glb(data, name, &ini);
         ++courses;

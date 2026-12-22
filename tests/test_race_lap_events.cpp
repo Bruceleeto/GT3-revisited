@@ -406,7 +406,7 @@ TEST(race_split_points_disc) {
         ++courses;
         CHECK(cps.size() <= 3);
         for (float c : cps) CHECK(c > 0 && c < r.length);
-        const std::string name = e.path.substr(prefix.size());
+        const std::string name(e.path.substr(prefix.size()));
         if (name.rfind("L_", 0) != 0 && name != "super") {
             ++races;
             if (cps.size() < 2) std::printf("  %s: %zu split points\n", name.c_str(), cps.size());

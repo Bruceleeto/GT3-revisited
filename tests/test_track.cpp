@@ -412,7 +412,7 @@ TEST(track_all_us) {
     for (const auto& e : disc->volume().entries()) {
         if (e.path.rfind("courses/US/", 0) != 0) continue;
         ++files;
-        std::string name = e.path.substr(11);
+        std::string name(e.path.substr(11));
         Bytes data = disc->volume().read(e);
         std::unique_ptr<Track> t;
         try {

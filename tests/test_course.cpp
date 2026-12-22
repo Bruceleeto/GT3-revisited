@@ -632,7 +632,7 @@ TEST(course_line_all_us) {
         scene::Model m = course_line_model(data);
         CHECK(m.meshes.empty() == (CourseFile::parse(data).find(kSlotCourseLine) == nullptr));
         if (m.meshes.empty()) continue;
-        std::string name = e.path.substr(11);
+        std::string name(e.path.substr(11));
         found.push_back(name);
         Road road = Road::parse(CourseFile::parse(data).section(data, kSlotRoad));
         CHECK(m.meshes.size() == 1);

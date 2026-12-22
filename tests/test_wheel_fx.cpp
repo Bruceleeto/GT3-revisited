@@ -364,7 +364,7 @@ TEST(brake_parts_disc) {
         const Bytes data = vol.read(e);
         CarFile f = CarFile::parse(data);
         std::array<BrakeRecord, 2> r = parse_brake_records(f.info);
-        const std::string id = e.path.substr(e.path.rfind('/') + 1);
+        const std::string id(e.path.substr(e.path.rfind('/') + 1));
         for (const BrakeRecord& x : r) {
             CHECK(b.has_rotor(x.rotor));
             CHECK(x.caliper == -1 || b.has_caliper(x.caliper));

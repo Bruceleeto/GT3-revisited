@@ -3046,7 +3046,7 @@ TEST(race_far_plane_disc) {
     for (const auto& e : disc->volume().entries()) {
         if (e.path.rfind("courses/US/", 0) != 0) continue;
         ++files;
-        const std::string name = e.path.substr(11);
+        const std::string name(e.path.substr(11));
         Bytes data = disc->volume().read(e);
         course::CourseFile f = course::CourseFile::parse(data);
         const race::SunParams env = race::SunParams::from_env0(f.section(data, course::kSlotEnv));

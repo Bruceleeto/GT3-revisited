@@ -164,7 +164,7 @@ TEST(big_field_grid_every_course) {
     int courses = 0;
     for (const Volume::Entry& e : test::test_disc()->volume().entries()) {
         if (e.path.rfind("courses/US/", 0) != 0) continue;
-        const std::string name = e.path.substr(11);
+        const std::string name(e.path.substr(11));
         if (name.empty() || name[0] == '.' || name.find('/') != std::string::npos || name.rfind("L_", 0) == 0) continue; // (a licence test's)
         BigField f = make_field("Gsunday_e_0001", 31, true, name);
         if (!f.race) continue;

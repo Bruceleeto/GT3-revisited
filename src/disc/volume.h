@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace gt3r {
@@ -32,8 +33,15 @@ class Volume {
 public:
     static constexpr u32 kMagic = 0xACB990ADu;
 
+    // A path in the volume's own text (NUL-terminated there).
+    struct Path : std::string_view {
+        Path() : std::string_view("") {}
+        explicit Path(std::string_view s) : std::string_view(s) {}
+        const char* c_str() const { return data(); }
+        operator std::string() const { return std::string(data(), size()); }
+    };
     struct Entry {
-        std::string path; // lower-case, '/' separated, as stored
+        Path path; // lower-case, '/' separated, as stored (in the volume's own text: Volume::keep)
         u32 sector = 0;
         u32 size = 0;        // logical (uncompressed) size
         u32 stored_size = 0; // bytes on disc
@@ -55,7 +63,7 @@ public:
     std::string folder_index(const std::vector<std::string>& prefixes) const;
 
     const std::vector<Entry>& entries() const { return entries_; }
-    const Entry* find(const std::string& path) const;
+    const Entry* find(std::string_view path) const;
 
     // Lists immediate children of a directory ("" = root). Directories are
     // returned with a trailing '/'.
@@ -102,7 +110,14 @@ private:
     };
     std::vector<Part> parts_;
     std::vector<Entry> entries_;
-    std::map<std::string, size_t> index_;
+    // entries_ by path (their numbers, sorted; one per path): a map would copy every path again
+    std::vector<u32> index_;
+    // The entries' paths, packed in blocks that never move (one allocation per 64 KB, not one per path).
+    std::vector<std::unique_ptr<char[]>> text_;
+    size_t text_used_ = 0, text_size_ = 0; // in the last block
+    Path keep(std::string_view path);
+    void build_index();
+    size_t lower(std::string_view path) const; // the first of index_ not below `path`
 };
 
 } // namespace gt3r

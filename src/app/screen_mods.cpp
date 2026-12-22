@@ -129,7 +129,7 @@ private:
         std::vector<std::string> paths;
         if (const Volume* v = vfs.base())
             for (const Volume::Entry& e : v->entries())
-                if (e.size && texture_pack::dump_reads(e.path)) paths.push_back(e.path);
+                if (const std::string p(e.path); e.size && texture_pack::dump_reads(p)) paths.push_back(p);
         texture_pack::Dump dump(dir);
         bool written = true;
         for (size_t i = 0; i < paths.size() && !cancel_; ++i) {

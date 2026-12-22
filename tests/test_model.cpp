@@ -776,7 +776,7 @@ TEST(car_morph_draws_disc) {
         o.morphs = &morphs;
         scene::Model m = load_car_model(*data, o);
         if (morphs.empty()) continue;
-        std::string id = e.path.substr(e.path.rfind('/') + 1);
+        std::string id(e.path.substr(e.path.rfind('/') + 1));
         found[id] = morphs[0].ids();
         draws[id] = morphs[0].size();
         // The parts move with their value, and the body leaves them out.
@@ -1637,7 +1637,7 @@ TEST(showroom_wheels_in_race_disc) {
     // A fitted wheel: its menu/wheel model at LOD 0, else (none on the disc) its race model there.
     std::string label;
     for (const auto& e : vol.entries())
-        if (e.path.rfind("menu/wheel/", 0) == 0 && vol.find("wheel/" + e.path.substr(11))) {
+        if (e.path.rfind("menu/wheel/", 0) == 0 && vol.find("wheel/" + std::string(e.path.substr(11)))) {
             label = e.path.substr(11);
             break;
         }

@@ -190,7 +190,7 @@ TEST(rim_light_menu_rims_disc) {
         Totals t;
         for (const auto& e : vol.entries()) {
             if (e.path.rfind(prefix, 0) != 0 || e.size == 0) continue;
-            const std::string name = e.path.substr(prefix.size());
+            const std::string name(e.path.substr(prefix.size()));
             if (cars ? name.find('.') != std::string::npos : name.find('_') == std::string::npos) continue;
             const Bytes data = vol.read(e);
             gtm1::Options o;
