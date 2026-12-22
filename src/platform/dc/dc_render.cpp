@@ -1,6 +1,7 @@
 // The Dreamcast renderer (dc_render.h). A frame: the opaque list, the punch-through list (cut-outs) and the translucent
-// list (blended, in GT3's order, not sorted by the PVR), in each the groups whose bounding box is in view, their vertices transformed on the
-// CPU, runs of on-screen triangles sent as strips and triangles across the near plane clipped one by one. After Moon
+// list (blended, in GT3's order, not sorted by the PVR), in each the groups whose bounding box is in view. A strip goes through the
+// matrix unit only in its own list: straight into the store queues when its group is wholly on the screen, else its on-screen
+// runs are sent and triangles across the near plane clipped one by one. After Moon
 // Engine's first renderer.
 
 #include "dc_render.h"
@@ -52,6 +53,8 @@ struct Set {
     Grid* grid;       // per group
     uint32_t* colour; // the set's colours (ARGB)
     uint8_t* lists;   // per group: bit k, it has strips for list k (OP, PT, TR)
+    uint8_t any;      // all the groups' together
+    uint8_t* seen;    // per group: how much of it is in view (SEEN..), a course's from the frame's first list to its last
     int8_t (*normal)[4]; // per vertex, for the strips coloured as they are drawn; null: none
 };
 
@@ -156,7 +159,7 @@ extern "C" void dc_course_free(dc_course* c) {
         if (c->tex[i].vram) pvr_mem_free(c->tex[i].vram);
     std::free(c->tex), std::free(c->probe), std::free(c->mat), std::free(c->vis);
     for (Set& s : c->set)
-        std::free(s.g), std::free(s.s), std::free(s.v), std::free(s.grid), std::free(s.colour), std::free(s.lists), std::free(s.normal);
+        std::free(s.g), std::free(s.s), std::free(s.v), std::free(s.grid), std::free(s.colour), std::free(s.lists), std::free(s.seen), std::free(s.normal);
     std::free(c);
 }
 
@@ -224,7 +227,8 @@ extern "C" dc_course* dc_course_load(const char* path) {
         d.v = static_cast<Pv*>(std::malloc(sizeof(Pv) * d.n.nverts + 1));
         d.grid = static_cast<Grid*>(std::malloc(sizeof(Grid) * d.n.ngroups + 1));
         d.lists = static_cast<uint8_t*>(std::calloc(d.n.ngroups + 1, 1));
-        if (!d.g || !d.s || !d.v || !d.grid || !d.lists || !read_all(f, d.g, sizeof(dcm_group) * d.n.ngroups) ||
+        d.seen = static_cast<uint8_t*>(std::calloc(d.n.ngroups + 1, 1));
+        if (!d.g || !d.s || !d.v || !d.grid || !d.lists || !d.seen || !read_all(f, d.g, sizeof(dcm_group) * d.n.ngroups) ||
             !read_all(f, d.s, sizeof(dcm_strip) * d.n.nstrips))
             goto fail;
         {
@@ -250,7 +254,7 @@ extern "C" dc_course* dc_course_load(const char* path) {
                                 !read_all(f, d.normal, 4 * size_t(d.n.nverts))))
                 goto fail;
         }
-        for (uint32_t gi = 0; gi < d.n.ngroups; ++gi)
+        for (uint32_t gi = 0; gi < d.n.ngroups; d.any |= d.lists[gi], ++gi)
             for (uint32_t si = 0; si < d.g[gi].nstrips; ++si) {
                 const uint8_t fl = d.s[d.g[gi].first_strip + si].flags;
                 d.lists[gi] |= uint8_t(1u << (fl & DCM_STRIP_BLEND ? TR : fl & DCM_STRIP_ALPHA_TEST ? PT : OP));
@@ -269,7 +273,7 @@ fail:
 
 namespace {
 
-struct Cv {
+struct Cv { // the camera's x and y times the focal length, and its depth
     float x, y, z, u, v;
     uint32_t argb;
     uint32_t oc; // outcodes: 1 left, 2 right, 4 top, 8 bottom, 16 near, 32 past the guard band
@@ -280,22 +284,12 @@ float fog_most, fog_near; // the most fog, and its distance over the depth's sca
 int now_kind;
 dc_stats* st;
 
-constexpr int kBatch = 64;
-pvr_vertex_t batch[kBatch];
-int nbatch;
-
-void flush() {
-    if (nbatch) pvr_prim(batch, size_t(nbatch) * sizeof *batch);
-    nbatch = 0;
-}
-
 const Tex* last_tex;
 int last_head = -1; // kind x 2 + cull
 
 void header(const Tex* t, int kind, bool cull) { // `t` null: untextured
     const int head = kind * 2 + cull;
     if (t == last_tex && head == last_head) return;
-    flush();
     last_tex = t, last_head = head, now_kind = kind;
     pvr_poly_hdr_t h = g_header[kind][cull][t ? 1 + t->clamp : 0];
     if (t) h.mode2 = (h.mode2 & ~0x3Fu) | t->mode2, h.mode3 = t->mode3;
@@ -307,24 +301,43 @@ uint32_t scaled(uint32_t argb, float k) {
            uint32_t(float(argb >> 8 & 255) * k) << 8 | uint32_t(float(argb & 255) * k);
 }
 
-void emit(const Cv& c, bool eol) {
-    pvr_vertex_t& o = batch[nbatch++];
-    const float iz = 1.0f / c.z;
-    o.flags = eol ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX;
-    o.x = cx + focal * c.x * iz;
-    o.y = cy - focal * c.y * iz;
-    o.z = iz * depth_scale;
-    o.u = c.u;
-    o.v = c.v;
-    o.argb = c.argb;
-    o.oargb = 0;
-    if (fog_most > 0 && fog_near * iz < 1) { // GT3's, a vertex: what is added fades out instead
-        const float f = fog_most * (1 - fog_near * iz);
-        if (now_kind >= ADD) o.argb = scaled(c.argb, 1 - f);
-        else o.oargb = uint32_t(f * 255) << 24;
+// A vertex on the screen, straight into the store queue.
+inline void put(uint32_t cmd, float x, float y, float z, float u, float v, uint32_t argb, uint32_t oargb) {
+    pvr_vertex_t* o = static_cast<pvr_vertex_t*>(pvr_dr_target());
+    o->flags = cmd, o->x = x, o->y = y, o->z = z, o->u = u, o->v = v, o->argb = argb, o->oargb = oargb;
+    pvr_dr_commit(o);
+}
+
+// `n` vertices, all in front of the near plane, as one strip; `fogged`: some may be far enough for the fog.
+void send_run(const Cv* c, int n, bool fogged) {
+    const float x0 = cx, y0 = cy, ds = depth_scale, most = fog_most, near = fog_near;
+    const bool fade = now_kind >= ADD; // (what is added fades out instead)
+    st->verts += unsigned(n);
+    for (int i = 0; i < n; ++i, ++c) {
+        const float iz = shz_invf_fsrra(c->z);
+        uint32_t argb = c->argb, fog = 0;
+        if (fogged && near * iz < 1) { // GT3's, a vertex
+            const float f = most * (1 - near * iz);
+            if (fade) argb = scaled(argb, 1 - f);
+            else fog = uint32_t(int(f * 255)) << 24;
+        }
+        put(i == n - 1 ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX, x0 + c->x * iz, y0 - c->y * iz, iz * ds, c->u, c->v, argb, fog);
     }
-    st->verts++;
-    if (nbatch == kBatch) flush();
+}
+
+// A strip whose group is wholly on the screen, its colours the file's: from its packed vertices through the matrix unit (as
+// draw_set loaded it) to the store queue.
+template <bool Fog> void send_packed(const Pv* v, int n, const uint32_t* colour, float uvs) {
+    const float x0 = cx, y0 = cy, ds = depth_scale, most = fog_most * 255, near = fog_near;
+    for (const Pv* const last = v + n - 1; v <= last; ++v) {
+        __builtin_prefetch(v + 4);
+        const shz_vec3_t p = shz_xmtrx_transform_point3(shz_vec3_init(float(v->p[0]), float(v->p[1]), float(v->p[2])));
+        const float iz = shz_invf_fsrra(p.z);
+        uint32_t fog = 0;
+        if (Fog && near * iz < 1) fog = uint32_t(int(most * (1 - near * iz))) << 24;
+        put(v == last ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX, x0 + p.x * iz, y0 - p.y * iz, iz * ds, float(v->uv[0]) * uvs,
+            float(v->uv[1]) * uvs, colour[v->colour], fog);
+    }
 }
 
 Cv lerp(const Cv& a, const Cv& b) {
@@ -335,7 +348,7 @@ Cv lerp(const Cv& a, const Cv& b) {
 
 // A triangle clipped against the near plane, as a 3 or 4 vertex strip.
 // `odd`: a strip's odd triangle, wound the other way.
-void triangle(const Cv* strip, bool odd) {
+void triangle(const Cv* strip, bool odd, bool fogged) {
     const Cv in[3] = {strip[odd], strip[!odd], strip[2]};
     Cv poly[4];
     int n = 0;
@@ -345,30 +358,67 @@ void triangle(const Cv* strip, bool odd) {
         if ((a.z >= kNear) != (b.z >= kNear)) poly[n++] = lerp(a, b);
     }
     if (n < 3) return;
-    emit(poly[0], false);
-    emit(poly[1], false);
-    if (n == 4) {
-        emit(poly[3], false);
-        emit(poly[2], true);
-    } else
-        emit(poly[2], true);
+    if (n == 4) std::swap(poly[2], poly[3]);
+    send_run(poly, n, fogged);
 }
 
-uint32_t outcode(float x, float y, float z, bool far) {
-    const float sx = focal * x, sy = focal * y;
-    return uint32_t((sx < -320 * z) | (sx > 320 * z) << 1 | (sy > 240 * z) << 2 | (sy < -240 * z) << 3 |
-                    (z < kNear) << 4 | (far && z > kFar) << 6);
+// Past the left, right, top, bottom of the view (1 2 4 8), nearer than the near plane (16), past the PVR's range (32).
+inline uint32_t outcode(const shz_vec3_t& p) {
+    const float w = 320 * p.z, h = 240 * p.z, far = 4096 * p.z;
+    return uint32_t((p.x < -w) | (p.x > w) << 1 | (p.y > h) << 2 | (p.y < -h) << 3 | (p.z < kNear) << 4 |
+                    ((std::fabs(p.x) > far) | (std::fabs(p.y) > far)) << 5);
 }
 
-// In view: not all eight corners past one plane of the frustum.
-bool box_visible(const dcm_group& g, const float m[12], bool far) {
-    uint32_t all = 0x7f;
-    for (int c = 0; c < 8; ++c) {
-        const float p[3] = {c & 1 ? g.hi[0] : g.lo[0], c & 2 ? g.hi[1] : g.lo[1], c & 4 ? g.hi[2] : g.lo[2]};
-        all &= outcode(m[0] * p[0] + m[1] * p[1] + m[2] * p[2] + m[3], m[4] * p[0] + m[5] * p[1] + m[6] * p[2] + m[7],
-                       m[8] * p[0] + m[9] * p[1] + m[10] * p[2] + m[11], far);
+// Frame `m` (to the camera's) into the matrix unit, focal length and all; with the group's grid folded in, or not.
+void load_matrix(const float m[12], const Grid* gr) {
+    shz_vec4_t row[3];
+    const float s = gr ? gr->step : 1;
+    for (int r = 0; r < 3; ++r) {
+        const float *a = m + r * 4, k = r < 2 ? focal : 1, ks = k * s;
+        const float t = gr ? a[0] * gr->origin[0] + a[1] * gr->origin[1] + a[2] * gr->origin[2] + a[3] : a[3];
+        row[r] = shz_vec4_init(a[0] * ks, a[1] * ks, a[2] * ks, t * k);
     }
-    return !all;
+    shz_xmtrx_load_rows_3x4(&row[0], &row[1], &row[2]);
+}
+
+// The scenery nodes GT3 draws from `eye` (Visibility::visible: the cell's nearest view point), a bit each.
+uint32_t in_view[2048 / 32];
+
+enum { SEEN = 1, SIDES = 2, CUT = 4, FOGGED = 8 }; // in view; partly off the screen; across the near plane; far enough for fog
+
+// How much of each group is in view (matrix loaded without a grid): not at all with all eight corners past one plane.
+void look_at(const Set& d, int list, bool far, bool nodes) {
+    for (unsigned gi = 0; gi < d.n.ngroups; ++gi) {
+        const dcm_group& g = d.g[gi];
+        d.seen[gi] = 0;
+        if (list >= 0 && !(d.lists[gi] >> list & 1)) continue;
+        if (nodes && g.node < 2048 && !(in_view[g.node >> 5] >> (g.node & 31) & 1)) continue;
+        uint32_t all = 0x7f, some = 0;
+        float deepest = 0;
+        for (int c = 0; c < 8; ++c) {
+            const shz_vec3_t p = shz_xmtrx_transform_point3(
+                shz_vec3_init(c & 1 ? g.hi[0] : g.lo[0], c & 2 ? g.hi[1] : g.lo[1], c & 4 ? g.hi[2] : g.lo[2]));
+            const uint32_t o = outcode(p) | uint32_t(far && p.z > kFar) << 6;
+            all &= o, some |= o;
+            if (p.z > deepest) deepest = p.z;
+        }
+        if (all & ~32u) continue;
+        d.seen[gi] = uint8_t(SEEN | (some & 15 ? SIDES : 0) | (some & 48 ? CUT : 0) | (fog_most > 0 && deepest > fog_near ? FOGGED : 0));
+    }
+}
+
+// A strip through the matrix unit into `o`. `codes`: with its outcodes; their and in the low half, their or in the high.
+uint32_t transform(const Pv* v, int n, Cv* o, const uint32_t* colour, float uvs, bool codes) {
+    uint32_t all = 63, some = 0;
+    for (int i = 0; i < n; ++i, ++v, ++o) {
+        __builtin_prefetch(v + 4);
+        const shz_vec3_t p = shz_xmtrx_transform_point3(shz_vec3_init(float(v->p[0]), float(v->p[1]), float(v->p[2])));
+        o->x = p.x, o->y = p.y, o->z = p.z;
+        o->u = float(v->uv[0]) * uvs, o->v = float(v->uv[1]) * uvs, o->argb = colour[v->colour];
+        const uint32_t c = codes ? outcode(p) : 0;
+        o->oc = c, all &= c, some |= c;
+    }
+    return all | some << 16;
 }
 
 int kind_of(uint8_t flags) {
@@ -427,59 +477,88 @@ Look look_of(const float m[12], const dc_lights* l) {
     return o;
 }
 
-// A strip's colours (and texture coordinates) by its mode: `p` its vertices' places, `nb` their normals.
-void colour_strip(Cv* sv, const Pv* v, const Grid& gr, const int8_t (*nb)[4], int n, const dcm_strip& s, const dcm_material& mt,
-                  const Look& k, float share) {
-    constexpr float unit = 1.0f / 127;
-    const float *lamb = nullptr;
-    float base[3] = {}, kd[4][3] = {}, ks[4][3] = {};
-    int nl = 0;
-    const int shine = int(mt.shininess + 0.5f), glint = mt.shininess < 6 ? 4 : mt.shininess < 12 ? 8 : 16;
+// What a material makes of a Look's lights, once for the strips that share both.
+struct Paint {
+    const dcm_material* mt = nullptr;
+    int lights, shine, glint;
+    bool specular;
+    float base[3], kd[4][3], ks[4][3];
+    float dir[4][3], half[4][3]; // the Look's, for normals in 1/127
+};
+
+void mix(Paint& o, const dcm_material& mt, const Look& k) {
     const float full = 255.0f * mt.scale;
-    if (k.l) lamb = k.l->ambient, nl = k.l->n;
+    o.mt = &mt, o.lights = k.l ? k.l->n : 0;
+    o.shine = int(mt.shininess + 0.5f), o.glint = mt.shininess < 6 ? 4 : mt.shininess < 12 ? 8 : 16;
+    o.specular = o.shine > 0 && mt.specular[0] + mt.specular[1] + mt.specular[2] > 0;
     for (int j = 0; j < 3; ++j) {
-        base[j] = (mt.emission[j] + mt.lamp[j] * k.lamp + (lamb ? lamb[j] * mt.ambient[j] : 0)) * full;
-        for (int i = 0; i < nl; ++i) kd[i][j] = k.l->diffuse[i][j] * mt.diffuse[j] * full, ks[i][j] = k.l->specular[i][j] * mt.specular[j] * full;
+        o.base[j] = (mt.emission[j] + mt.lamp[j] * k.lamp + (k.l ? k.l->ambient[j] * mt.ambient[j] : 0)) * full;
+        for (int i = 0; i < o.lights; ++i) {
+            o.kd[i][j] = k.l->diffuse[i][j] * mt.diffuse[j] * full, o.ks[i][j] = k.l->specular[i][j] * mt.specular[j] * full;
+            o.dir[i][j] = k.dir[i][j] * (1.0f / 127), o.half[i][j] = k.half[i][j] * (1.0f / 127);
+        }
     }
-    const bool specular = shine > 0 && mt.specular[0] + mt.specular[1] + mt.specular[2] > 0;
+}
+
+inline float dot(const float* a, float x, float y, float z) { return shz_dot6f(a[0], a[1], a[2], x, y, z); }
+
+void light_strip(Cv* o, const int8_t (*nb)[4], int n, const Paint& p) {
+    for (int i = 0; i < n; ++i, ++o, ++nb) {
+        const float x = float((*nb)[0]), y = float((*nb)[1]), z = float((*nb)[2]);
+        float r = p.base[0], g = p.base[1], b = p.base[2];
+        for (int q = 0; q < p.lights; ++q) {
+            const float d = dot(p.dir[q], x, y, z);
+            if (d > 0) r += p.kd[q][0] * d, g += p.kd[q][1] * d, b += p.kd[q][2] * d;
+            if (!p.specular) continue;
+            float h = dot(p.half[q], x, y, z);
+            if (h <= 0) continue;
+            h = power(h, p.shine);
+            r += p.ks[q][0] * h, g += p.ks[q][1] * h, b += p.ks[q][2] * h;
+        }
+        o->argb = pack(o->argb >> 24, pos(r), pos(g), pos(b)); // (a light may be negative)
+    }
+}
+
+// A strip's colours (and texture coordinates) by its mode: `p` its vertices' places, `nb` their normals. Zero: no light on it.
+uint32_t colour_strip(Cv* sv, const Pv* v, const Grid& gr, const int8_t (*nb)[4], int n, const dcm_strip& s, const Paint& paint,
+                      const Look& k) {
+    constexpr float unit = 1.0f / 127;
+    const dcm_material& mt = *paint.mt;
+    if (s.mode == DCM_LIT) return light_strip(sv, nb, n, paint), ~0u;
     // chunk kind 3's frame: turned 45 degrees about y, or 225 (view3d.cpp)
     float turn = 1, pano_u = 0.75f;
     if (s.mode == DCM_PANORAMA) {
         const float to = mt.has_point ? mt.point[0] - k.eye[0] + mt.point[1] - k.eye[1] + mt.point[2] - k.eye[2] : -(k.z[0] + k.z[1] + k.z[2]);
         if (to <= 0) turn = -1, pano_u = 0.25f;
     }
+    const float* eye = s.mode == DCM_SHEEN ? k.above : k.eye;
+    const float from[3] = {gr.origin[0] - eye[0], gr.origin[1] - eye[1], gr.origin[2] - eye[2]};
+    uint32_t lit = 0;
     for (int i = 0; i < n; ++i) {
         Cv& o = sv[i];
-        const float nn[3] = {float(nb[i][0]) * unit, float(nb[i][1]) * unit, float(nb[i][2]) * unit};
         const uint32_t a = o.argb >> 24;
-        if (s.mode == DCM_LIT) {
-            float c[3] = {base[0], base[1], base[2]};
-            for (int q = 0; q < nl; ++q) {
-                const float d = pos(dot3(nn, k.dir[q]));
-                c[0] += kd[q][0] * d, c[1] += kd[q][1] * d, c[2] += kd[q][2] * d;
-                if (!specular) continue;
-                const float h = power(pos(dot3(nn, k.half[q])), shine);
-                c[0] += ks[q][0] * h, c[1] += ks[q][1] * h, c[2] += ks[q][2] * h;
-            }
-            o.argb = pack(a, pos(c[0]), pos(c[1]), pos(c[2])); // (a light may be negative)
+        if (s.mode == DCM_SHEEN && (!a || !paint.lights)) {
+            o.argb = 0xff000000u;
             continue;
         }
+        const float nn[3] = {float(nb[i][0]) * unit, float(nb[i][1]) * unit, float(nb[i][2]) * unit};
         // the ray from the eye, mirrored
-        const float* eye = s.mode == DCM_SHEEN ? k.above : k.eye;
-        float d[3] = {gr.origin[0] + float(v[i].p[0]) * gr.step - eye[0], gr.origin[1] + float(v[i].p[1]) * gr.step - eye[1],
-                      gr.origin[2] + float(v[i].p[2]) * gr.step - eye[2]};
-        const float one = shz_inv_sqrtf(dot3(d, d) + 1e-12f);
+        float d[3] = {from[0] + float(v[i].p[0]) * gr.step, from[1] + float(v[i].p[1]) * gr.step, from[2] + float(v[i].p[2]) * gr.step};
+        const float one = shz_inv_sqrtf(dot(d, d[0], d[1], d[2]) + 1e-12f);
         d[0] *= one, d[1] *= one, d[2] *= one;
-        const float vn = dot3(d, nn), r[3] = {d[0] - 2 * vn * nn[0], d[1] - 2 * vn * nn[1], d[2] - 2 * vn * nn[2]};
-        const float w = float(a) * (1.0f / 255) * share;
+        const float vn = dot(d, nn[0], nn[1], nn[2]), r[3] = {d[0] - 2 * vn * nn[0], d[1] - 2 * vn * nn[1], d[2] - 2 * vn * nn[2]};
+        const float w = float(a) * (1.0f / 255);
         if (s.mode == DCM_SHEEN) {
-            const float c = nl ? power(pos(dot3(k.dir[0], r)), glint) * w : 0;
-            o.argb = pack(255, ks[0][0] * c, ks[0][1] * c, ks[0][2] * c);
+            const float g = dot(k.dir[0], r[0], r[1], r[2]);
+            const float c = g > 0 ? power(g, paint.glint) * w : 0;
+            o.argb = pack(255, paint.ks[0][0] * c, paint.ks[0][1] * c, paint.ks[0][2] * c);
+            lit |= o.argb & 0xffffff;
             continue;
         }
         const float in = 0.5f * (vn - std::fabs(vn));
         o.argb = pack(255, float(o.argb >> 16 & 255) * pos(mt.c0[0] + mt.c1[0] * in) * w,
                       float(o.argb >> 8 & 255) * pos(mt.c0[1] + mt.c1[1] * in) * w, float(o.argb & 255) * pos(mt.c0[2] + mt.c1[2] * in) * w);
+        lit |= o.argb & 0xffffff;
         if (s.mode == DCM_PANORAMA) {
             const float c = 0.70710678f * turn, x = c * (r[0] - r[2]), z = c * (r[0] + r[2]), p = x - z, q = x + z;
             const float u = p >= 0 && q >= 0 ? z / x : p < 0 && q >= 0 ? 2 - x / z : p < 0 ? 4 + z / x : 6 - x / z;
@@ -487,7 +566,7 @@ void colour_strip(Cv* sv, const Pv* v, const Grid& gr, const int8_t (*nb)[4], in
             o.v = 0.5f + W.env->panorama[1] - W.env->panorama[0] * (1.0f / 6) * (r[1] * r[1] * r[1] + 2 * r[1]);
             continue;
         }
-        const float e[3] = {dot3(k.x, r), dot3(k.y, r), dot3(k.z, r)};
+        const float e[3] = {dot(k.x, r[0], r[1], r[2]), dot(k.y, r[0], r[1], r[2]), dot(k.z, r[0], r[1], r[2])};
         if (s.mode == DCM_SPHERE) {
             const float m = 0.5f * shz_inv_sqrtf(e[0] * e[0] + e[1] * e[1] + (e[2] + 1) * (e[2] + 1) + 1e-12f);
             o.u = 0.5f + e[0] * m, o.v = 0.5f - e[1] * m;
@@ -499,14 +578,15 @@ void colour_strip(Cv* sv, const Pv* v, const Grid& gr, const int8_t (*nb)[4], in
         const float ex = e[0] * g, ey = e[1] * g, ez = 1 - 2 * s2, ty = 0.966f * ey + 0.259f * ez, tz = 0.966f * ez - 0.259f * ey;
         float t[3];
         for (int j = 0; j < 3; ++j) t[j] = W.x[j] * ex + W.y[j] * ty + W.z[j] * tz;
-        const float h = DCM_ENV_SCALE / (0.05f + pos(0.95f + t[1])), px = t[0] * h, pz = t[2] * h, far2 = px * px + pz * pz;
+        const float h = DCM_ENV_SCALE * shz_invf_fsrra(0.05f + pos(0.95f + t[1])), px = t[0] * h, pz = t[2] * h, far2 = px * px + pz * pz;
         const float rim = far2 > 0.96f ? 0.98f * shz_inv_sqrtf(far2) : 1.0f;
         o.u = 0.5f + 0.5f * rim * px, o.v = 0.5f + 0.5f * rim * pz;
     }
+    return lit;
 }
 
 // A strip's vertices on the screen as runs of triangles: those wholly off one side left out, those across the near plane cut.
-void send_strip(const Cv* sv, int n) {
+void send_strip(const Cv* sv, int n, bool fogged) {
     for (int j = 0; j + 2 < n;) {
         const uint32_t and3 = sv[j].oc & sv[j + 1].oc & sv[j + 2].oc, or3 = sv[j].oc | sv[j + 1].oc | sv[j + 2].oc;
         if (and3 & 15) {
@@ -514,7 +594,7 @@ void send_strip(const Cv* sv, int n) {
             continue;
         }
         if (or3 & 48) {
-            triangle(&sv[j], j & 1);
+            triangle(&sv[j], j & 1, fogged);
             ++j;
             continue;
         }
@@ -525,14 +605,17 @@ void send_strip(const Cv* sv, int n) {
         const int count = k - j + 3;
         st->strips++;
         // a run that starts on an odd triangle of the strip: its first vertex twice, to keep the winding
-        if (j & 1) emit(sv[j], false);
-        for (int i = 0; i < count; ++i) emit(sv[j + i], i == count - 1);
+        if (j & 1) {
+            const Cv& c = sv[j];
+            const float iz = shz_invf_fsrra(c.z);
+            put(PVR_CMD_VERTEX, cx + c.x * iz, cy - c.y * iz, iz * depth_scale, c.u, c.v, c.argb, 0); // (in no triangle seen)
+        }
+        send_run(&sv[j], count, fogged);
         j = k + 1;
     }
 }
 
-// The scenery nodes GT3 draws from `eye` (Visibility::visible: the cell's nearest view point), a bit each; false: all.
-uint32_t in_view[2048 / 32];
+// (into in_view; false: all are)
 bool find_nodes(const dc_course* c, const float eye[3]) {
     if (!c->vis) return false;
     const auto u16_at = [&](uint32_t o) { return uint32_t(*reinterpret_cast<const uint16_t*>(c->vis + (o < c->vis_size - 1 ? o & ~1u : 0))); };
@@ -554,70 +637,72 @@ bool find_nodes(const dc_course* c, const float eye[3]) {
     return true;
 }
 
-// The set's strips of one list (OP, PT or TR: TR takes the added ones too). `m`: its frame to the camera's.
-void draw_set(const dc_course* c, const Set& d, const float m[12], int list, bool far, const Look* look, bool nodes = false) {
-    static Cv* buf;
-    static unsigned cap;
+// The set's strips of one list (OP, PT or TR: TR takes the added ones too). `m`: its frame to the camera's. `course`: a
+// course's set, looked at once a frame (list OP comes first).
+void draw_set(const dc_course* c, const Set& d, const float m[12], int list, bool far, const Look* look, bool course = false, bool nodes = false) {
+    static std::vector<Cv> buf;
+    if (course ? list == OP && d.any : d.any >> list & 1) load_matrix(m, nullptr), look_at(d, course ? -1 : list, far, nodes);
+    if (!(d.any >> list & 1)) return;
+    Paint paint;
     for (unsigned gi = 0; gi < d.n.ngroups; ++gi) {
         const dcm_group& g = d.g[gi];
-        if (nodes && g.node < 2048 && !(in_view[g.node >> 5] >> (g.node & 31) & 1)) continue;
-        if (!(d.lists[gi] >> list & 1) || !box_visible(g, m, far)) continue;
+        const unsigned seen = d.seen[gi];
+        if (!seen || !(d.lists[gi] >> list & 1)) continue;
         st->groups++;
-        if (g.nverts > cap) {
-            Cv* nb = static_cast<Cv*>(std::realloc(buf, sizeof(Cv) * g.nverts));
-            if (!nb) return;
-            buf = nb, cap = g.nverts;
-        }
-        // the group's vertices into camera space, once each: the grid's step and origin folded into the rows
-        const Pv* v = d.v + g.first_vert;
         const Grid& gr = d.grid[gi];
-        float gm[12];
-        for (int r = 0; r < 3; ++r) {
-            const float* a = m + r * 4;
-            gm[r * 4 + 0] = a[0] * gr.step, gm[r * 4 + 1] = a[1] * gr.step, gm[r * 4 + 2] = a[2] * gr.step;
-            gm[r * 4 + 3] = a[0] * gr.origin[0] + a[1] * gr.origin[1] + a[2] * gr.origin[2] + a[3];
-        }
+        load_matrix(m, &gr);
         const float uvs = gr.uv_step;
-        for (unsigned i = 0; i < g.nverts; ++i) {
-            Cv& o = buf[i];
-            const float px = float(v[i].p[0]), py = float(v[i].p[1]), pz = float(v[i].p[2]);
-            o.x = gm[0] * px + gm[1] * py + gm[2] * pz + gm[3];
-            o.y = gm[4] * px + gm[5] * py + gm[6] * pz + gm[7];
-            o.z = gm[8] * px + gm[9] * py + gm[10] * pz + gm[11];
-            o.u = float(v[i].uv[0]) * uvs, o.v = float(v[i].uv[1]) * uvs, o.argb = d.colour[v[i].colour];
-            const float sx = focal * o.x, sy = focal * o.y;
-            o.oc = outcode(o.x, o.y, o.z, false) | uint32_t(std::fabs(sx) > 4096 * o.z || std::fabs(sy) > 4096 * o.z) << 5;
-        }
-        Cv* sv = buf;
+        const bool fogged = seen & FOGGED, whole = !(seen & (SIDES | CUT));
+        const Pv* v = d.v + g.first_vert;
         const int8_t(*nb)[4] = d.normal ? d.normal + g.first_vert : nullptr;
-        for (unsigned si = 0; si < g.nstrips; ++si) {
-            const dcm_strip& s = d.s[g.first_strip + si];
-            const int n = s.len, kind = kind_of(s.flags), at = int(sv - buf);
-            Cv* const strip = sv;
-            sv += n;
+        const dcm_strip* sp = d.s + g.first_strip;
+        for (unsigned si = 0, n; si < g.nstrips; ++si, v += n, nb += nb ? n : 0) {
+            const dcm_strip& s = sp[si];
+            n = s.len;
+            const int kind = kind_of(s.flags);
             if ((kind >= ADD ? TR : kind) != list) continue;
             const bool cull = s.flags & DCM_STRIP_CULL;
+            const Tex* t = s.tex >= 0 && s.tex < c->ntex ? &c->tex[s.tex] : nullptr;
+            const bool flat = t && !t->vram; // not in VRAM: its mean colour, modulated
+            if (whole && s.mode == DCM_PRELIT && !flat && kind < ADD) {
+                header(t, kind, cull);
+                st->strips++, st->verts += n;
+                if (fogged) send_packed<true>(v, int(n), d.colour, uvs);
+                else send_packed<false>(v, int(n), d.colour, uvs);
+                continue;
+            }
+            if (s.mode != DCM_PRELIT && !look) continue;
+            if (s.mode != DCM_PRELIT && s.mode != DCM_SHADE && (!nb || s.mat >= c->nmats)) continue;
+            if (s.mode == DCM_REFLECT && !(look->reflection > 0 && (look->map[0] || look->map[1]))) continue;
+            if (buf.size() < n) buf.resize(n);
+            Cv* const strip = buf.data();
+            const uint32_t codes = transform(v, int(n), strip, d.colour, uvs, !whole);
+            if (codes & 15) continue; // wholly past one side
+            const auto send = [&] {
+                if (codes >> 16) send_strip(strip, int(n), fogged);
+                else st->strips++, send_run(strip, int(n), fogged);
+            };
+            if (s.mode == DCM_SHADE) {
+                for (unsigned i = 0; i < n; ++i)
+                    strip[i].argb = pack(byte(float(strip[i].argb >> 24) * look->shade[3]), look->shade[0], look->shade[1], look->shade[2]);
+            } else if (s.mode != DCM_PRELIT) {
+                if (paint.mt != &c->mat[s.mat]) mix(paint, c->mat[s.mat], *look);
+                if (!colour_strip(strip, v, gr, nb, int(n), s, paint, *look) && kind >= ADD) continue; // (adds nothing)
+            }
             if (s.mode == DCM_REFLECT) { // once a map, each its share
-                for (int q = 0; look && q < 2; ++q) {
-                    if (!look->map[q] || look->map_share[q] <= 0 || !nb || s.mat >= c->nmats) continue;
-                    for (int i = 0; i < n; ++i) strip[i].argb = d.colour[v[at + i].colour];
-                    colour_strip(strip, v + at, gr, nb + at, n, s, c->mat[s.mat], *look, look->map_share[q] * look->reflection);
+                float had = 1;
+                for (int q = 0; q < 2; ++q) {
+                    const float share = look->map_share[q] * look->reflection;
+                    if (!look->map[q] || share <= 0) continue;
+                    for (unsigned i = 0; i < n; ++i) strip[i].argb = 0xff000000u | scaled(strip[i].argb, share / had);
+                    had = share;
                     header(look->map[q], kind, cull);
-                    send_strip(strip, n);
+                    send();
                 }
                 continue;
             }
-            if (s.mode == DCM_SHADE) {
-                if (!look) continue;
-                for (int i = 0; i < n; ++i)
-                    strip[i].argb = pack(byte(float(strip[i].argb >> 24) * look->shade[3]), look->shade[0], look->shade[1], look->shade[2]);
-            } else if (s.mode != DCM_PRELIT) {
-                if (!look || !nb || s.mat >= c->nmats) continue;
-                colour_strip(strip, v + at, gr, nb + at, n, s, c->mat[s.mat], *look, 1.0f);
-            }
-            const Tex* t = s.tex >= 0 && s.tex < c->ntex ? &c->tex[s.tex] : nullptr;
-            if (t && !t->vram) { // not in VRAM: its mean colour, modulated
-                for (int j = 0; j < n; ++j) {
+            if (flat) {
+                for (unsigned j = 0; j < n; ++j) {
                     const uint32_t a = strip[j].argb, b = t->tint;
                     strip[j].argb = (a & 0xff000000u) | ((a >> 16 & 255) * (b >> 16 & 255) / 255) << 16 |
                                     ((a >> 8 & 255) * (b >> 8 & 255) / 255) << 8 | (a & 255) * (b & 255) / 255;
@@ -625,7 +710,7 @@ void draw_set(const dc_course* c, const Set& d, const float m[12], int list, boo
                 t = nullptr;
             }
             header(t, kind, cull);
-            send_strip(strip, n);
+            send();
         }
     }
 }
@@ -681,7 +766,7 @@ void draw_car(const dc_placed& p, int list) {
     const float at[3] = {p.body[3], p.body[7], p.body[11]};
     if (list == TR && W.env && W.env->reflection > 0 && p.reflection > 0) find_maps(at, maps);
     auto part = [&](int set, const float* where) {
-        if (!c->set[set].n.ngroups) return;
+        if (!(c->set[set].any >> list & 1)) return;
         to_camera(where, m);
         Look k = look_of(where, &p.lights);
         for (int q = 0; q < 2; ++q) k.map[q] = maps.map[q], k.map_share[q] = maps.map_share[q];
@@ -723,25 +808,25 @@ extern "C" void dc_render_list(const dc_course* c, const dc_placed* models, int 
     if (list == OP && most > 0) pvr_fog_vertex_color(env->fog_rgb[0], env->fog_rgb[1], env->fog_rgb[2]);
     fog_most = 0;
     if (c) {
-        const bool nodes = find_nodes(c, cam->eye);
+        static bool nodes;
+        if (list == OP) nodes = find_nodes(c, cam->eye);
         // the sky dome (100 m) behind everything, unfogged, then the rest with its depth scaled up past it (Moon Engine's
         // COURSE_DEPTH)
         depth_scale = 1.0f;
-        draw_set(c, c->set[DCM_SKY], sky_m, list, false, nullptr);
+        draw_set(c, c->set[DCM_SKY], sky_m, list, false, nullptr, true);
         depth_scale = kCourseDepth;
         fog_most = most, fog_near = from;
-        draw_set(c, c->set[DCM_FAR], W.cam, list, false, nullptr);
+        draw_set(c, c->set[DCM_FAR], W.cam, list, false, nullptr, true);
         if (list == TR && env) {
             static const float still[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
             const Look k = look_of(still, &env->lights);
-            draw_set(c, c->set[DCM_SHINE], W.cam, list, true, &k, nodes);
+            draw_set(c, c->set[DCM_SHINE], W.cam, list, true, &k, false, nodes);
         }
-        draw_set(c, c->set[DCM_WORLD], W.cam, list, true, nullptr, nodes);
+        draw_set(c, c->set[DCM_WORLD], W.cam, list, true, nullptr, true, nodes);
     }
     depth_scale = kCourseDepth, fog_most = most, fog_near = from;
     for (int i = 0; i < n; ++i)
         if (models[i].model) draw_car(models[i], list);
-    flush();
 }
 
 extern "C" void dc_render_frame(const dc_course* c, const dc_placed* models, int n, const dc_cam* cam, const dc_env* env, dc_stats* stats) {
