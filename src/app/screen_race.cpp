@@ -146,6 +146,7 @@ RaceScreen::RaceScreen(const OnlineLaunch& l) : preset_(read_preset()) {
 }
 
 RaceScreen::~RaceScreen() {
+    if (platform::dc_paths()) platform::dc_release_drawn(), race::drop_exact_course(); // (the menus need the memory)
     if (loading_own_) SDL_DestroyTexture(loading_own_);
     if (!app_) return;
     finish_video_export(*app_, true); // (a screen gone mid-export: what was written is kept; sound, pacing back)
@@ -406,7 +407,7 @@ void RaceScreen::init(App& app) {
         error_ = "No disc loaded";
         return;
     }
-    db_ok_ = db_.load(*app.vfs());
+    db_ok_ = (platform::dc_paths() && !db_.cars().empty()) || db_.load(*app.vfs());
     // The makers' countries, for the driver's side of a car ([vr] seat_side = car).
     if (db_ok_) game::load_maker_countries([&](const std::string& p) { return app.vfs()->read(p); }, db_);
     if (!colors_.load(*app.vfs())) LOG_WARN("Race: database/carcolor.db not loaded (opponents in default paint)");

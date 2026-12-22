@@ -5,6 +5,7 @@
 #include "platform/race_view.h"
 
 #include "platform/dc/dc_render.h"
+#include "platform/dc_mimic.h"
 
 #include <SDL3/SDL_render.h>
 
@@ -74,6 +75,14 @@ bool draw_race_view(const RaceView& v) {
     }
     g_pending = true;
     return true;
+}
+
+void dc_release_drawn() {
+    g_pending = false, g_n = 0;
+    dc_course_free(g_course);
+    g_course = nullptr, g_course_label.clear();
+    for (auto& [model, car] : g_cars) dc_course_free(car);
+    g_cars.clear();
 }
 
 } // namespace gt3r::platform

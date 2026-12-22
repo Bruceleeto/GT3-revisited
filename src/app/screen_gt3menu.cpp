@@ -38,6 +38,7 @@
 #include "race/suspend_gt_mode.h"
 #include "race/suspend_saves.h"
 #include "race/course_ahead.h"
+#include "platform/dc_mimic.h"
 #include "menu/flow/game_flow.h"
 #include "menu/flow/gt_mode_hooks.h"
 #include "menu/flow/menu_sound.h"
@@ -190,6 +191,7 @@ public:
         if (in_game_) {
             // Back from gameplay (the pushed screen was popped).
             in_game_ = false;
+            game::restore_menu_cars();
             if (attract_movie_ && !movie_skipped_) {
                 menu::flow::GameResult done;
                 done.mode = "movie";
@@ -723,6 +725,10 @@ private:
             ~Clear() { menu::flow::race_loading_picture() = {}; }
         } clear;
         transition_.stop();
+        if (platform::dc_paths()) { // the race needs the memory; its loading screen black, as the menu's fade left it
+            loading.transition.cover();
+            renderer_->clear_cache(), flow_->drop_pages();
+        }
         if (r.kind == GameRequest::Kind::PlayMovie) {
             // GT-mode endings: the movie screen pops itself; the menu then resumes.
             // (An attract movie that played to its end counts as finished: the sequence goes on; a skipped one ends it.)

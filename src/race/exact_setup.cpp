@@ -216,6 +216,11 @@ std::shared_ptr<const ex::RaceCourse> exact_course(const std::function<std::shar
     return exact_course(ByteSpan(*file), label, d);
 }
 
+void drop_exact_course() {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_course = {};
+}
+
 int exact_grid_figure(const data::CarDatabase& db, const ex::ProgramData& d, const ex::Equipment& eq, bool hp) {
     const ex::Showroom s = ex::showroom_build(db, d, eq);
     return gt_grid_figure(s.mass(), ex::shown_power(s.peak.ps, hp));

@@ -83,6 +83,10 @@ void save_arcade_records();
 void restore_suspended_race_request(const menu::flow::GameRequest& r);
 // The running session (nullptr until the GT-mode menus opened with disc data).
 GtModeSession* gt_mode_session();
+// The menus' car database, for a race to use as its own where there is no room for two (the Dreamcast; nullptr without a
+// session). The race cuts it to its cars (CarDatabase::keep_cars); restore_menu_cars() reads it whole again after the race.
+std::shared_ptr<data::CarDatabase> menu_cars();
+void restore_menu_cars();
 // Validated suspend/resume reconstruction installs capture-time career state before the cold menu shell
 // exists. Its first GT-mode control attach must keep that session once instead of reloading the base save.
 void retain_gt_mode_session_once();

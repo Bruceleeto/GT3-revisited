@@ -68,6 +68,18 @@ bool gt_menu::start_session(const GtData::Reader& read, std::string* data_error,
     return true;
 }
 
+std::shared_ptr<data::CarDatabase> menu_cars() {
+    const std::shared_ptr<GtData>& d = menu_state().data;
+    return d ? std::shared_ptr<data::CarDatabase>(d, &d->db) : nullptr;
+}
+
+void restore_menu_cars() {
+    const MenuState& ms = menu_state();
+    if (!ms.data || ms.data->db.has_every_car()) return;
+    ms.data->db = data::CarDatabase{}; // (the race's gone before the whole one is read)
+    if (!ms.data->db.load(ms.reader)) LOG_WARN("gt mode: %s", ms.data->db.error().c_str());
+}
+
 bool ensure_gt_mode_session(const std::function<std::optional<Bytes>(const std::string&)>& read) {
     MenuState& ms = menu_state();
     if (!ms.reader) ms.reader = read;

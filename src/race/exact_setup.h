@@ -67,6 +67,8 @@ std::shared_ptr<const ex::RaceCourse> exact_course(ByteSpan course_file, const s
 // is `label`, else the one built from what `read` returns.
 std::shared_ptr<const ex::RaceCourse> exact_course(const std::function<std::shared_ptr<const Bytes>()>& read,
                                                    const std::string& label, const ex::ProgramData& d);
+// The kept course let go (the Dreamcast, back in the menus).
+void drop_exact_course();
 
 // The equipment of a car source as GT3's race entry holds it: a garage car's parts and settings (make_equipment), an event
 // entry's variant record or an arcade car's (variant_equipment; an arcade car's tyres switched to the stage's records), a

@@ -38,9 +38,10 @@ std::string dc_root() {
     const char* e = std::getenv("GT3R_DC_ROOT");
     return e && *e ? std::string(e) + "/" : std::string("pc/dc/");
 }
+static std::map<std::string, std::vector<char>> held;
+void dc_release_drawn() { held.clear(); }
 void dc_hold_drawn(const std::string& course, const std::vector<std::string>& cars) {
     if (!dc_paths()) return;
-    static std::map<std::string, std::vector<char>> held;
     auto hold = [](const std::string& path) {
         if (held.count(path)) return;
         std::FILE* f = std::fopen(path.c_str(), "rb");

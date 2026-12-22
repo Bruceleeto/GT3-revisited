@@ -6,6 +6,7 @@
 // are in screen_race.h and screen_online.h.
 
 #include "app/app.h"
+#include "platform/dc_mimic.h"
 #include "platform/race_view.h"
 #include "formats/model/build_cache.h"
 #include "app/camera_editor.h"
@@ -1357,7 +1358,9 @@ private:
     Stage stage_ = Stage::Select;
     std::string error_, course_name_;
     std::string title_name_; // the course table's name for the start title (presentation §B3; may be empty)
-    data::CarDatabase db_;
+    // (the Dreamcast: the menus' own, no room for two)
+    std::shared_ptr<data::CarDatabase> db_held_ = platform::dc_paths() ? game::menu_cars() : nullptr;
+    data::CarDatabase& db_ = *(db_held_ ? db_held_ : db_held_ = std::make_shared<data::CarDatabase>());
     std::vector<CourseEntry> courses_;
     std::vector<CarEntry> cars_;
     int course_sel_ = 0, car_sel_ = 0, column_ = 0, pause_sel_ = 0;

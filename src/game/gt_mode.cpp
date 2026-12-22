@@ -348,6 +348,25 @@ bool GtData::load(const Reader& read) {
         language = language_of(read);
         units = language_units(language);
         money_scale = gt3r::money_scale(language);
+        // From the program (CORE.GT3): its built-in record names and realtime-text defaults.
+        // (Before the database: unpacked, the program takes 5 MB for a moment.)
+        builtin_names.clear();
+        std::string prize_default, title_default;
+        std::vector<std::pair<std::string, std::string>> parts_slots, setting_slots;
+        if (auto core = read(Vfs::kProgramFile)) {
+            try {
+                const CoreImage img = CoreImage::decode(*core);
+                builtin_names = find_builtin_names(img);
+                prize_default = find_realtime_default(img, "PRIZE_RT_MSG", "BONUS_PREFIX");
+                if (prize_default.empty()) LOG_WARN("gt mode: the program's PRIZE_RT_MSG_BONUS_PREFIX was not found");
+                parts_slots = find_realtime_group(img, "DATABASEPARTS");
+                if (parts_slots.empty()) LOG_WARN("gt mode: the program's DATABASEPARTS texts were not found");
+                setting_slots = find_realtime_group(img, "SETTING");
+                if (game == GameKind::Concept) title_default = find_realtime_default(img, "MEMORYCARDTEXT", "GTCGameData");
+            } catch (const std::exception& e) {
+                LOG_WARN("gt mode: %s: %s", Vfs::kProgramFile, e.what());
+            }
+        }
         if (!db.load(read, std::string(rd.db_suffix()))) {
             error_ = db.player_error();
             return false;
@@ -389,24 +408,6 @@ bool GtData::load(const Reader& read) {
                     size_t o = defs + 4 + 16 * size_t(i);
                     color_names_[rd32(d, o)] = {name_at(o + color_name_field(language)), name_at(o + 4)};
                 }
-            }
-        }
-        // From the program (CORE.GT3): its built-in record names and realtime-text defaults.
-        builtin_names.clear();
-        std::string prize_default, title_default;
-        std::vector<std::pair<std::string, std::string>> parts_slots, setting_slots;
-        if (auto core = read(Vfs::kProgramFile)) {
-            try {
-                const CoreImage img = CoreImage::decode(*core);
-                builtin_names = find_builtin_names(img);
-                prize_default = find_realtime_default(img, "PRIZE_RT_MSG", "BONUS_PREFIX");
-                if (prize_default.empty()) LOG_WARN("gt mode: the program's PRIZE_RT_MSG_BONUS_PREFIX was not found");
-                parts_slots = find_realtime_group(img, "DATABASEPARTS");
-                if (parts_slots.empty()) LOG_WARN("gt mode: the program's DATABASEPARTS texts were not found");
-                setting_slots = find_realtime_group(img, "SETTING");
-                if (game == GameKind::Concept) title_default = find_realtime_default(img, "MEMORYCARDTEXT", "GTCGameData");
-            } catch (const std::exception& e) {
-                LOG_WARN("gt mode: %s: %s", Vfs::kProgramFile, e.what());
             }
         }
         // The prize pages' "%s" before "Cr." and the part names: the language's realtime text,

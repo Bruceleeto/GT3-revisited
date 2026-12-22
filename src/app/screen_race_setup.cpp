@@ -70,6 +70,7 @@ void RaceScreen::fit_car_database(App& app, const Replay* replay) {
     const bool all = attract_ || demo_ || preview_ || suspended_ || online_ || !theater_demo_.empty();
     if (all ? !db_.has_every_car() : !db_.has_cars(cars, parts)) {
         LOG_INFO("Race: another car: the whole car database again");
+        db_ = data::CarDatabase{};
         db_ok_ = db_.load(*app.vfs());
         if (!db_ok_) return;
         game::load_maker_countries([&](const std::string& p) { return app.vfs()->read(p); }, db_);

@@ -1,5 +1,6 @@
 #include "race/sun_glare.h"
 
+#include "platform/dc_mimic.h"
 #include "base/log.h"
 #include "formats/gs_memory.h"
 #include "formats/tex1.h"
@@ -200,7 +201,7 @@ SunParams SunParams::from_env0(ByteSpan b) {
 
 void SunGlare::load(const Vfs& vfs, SDL_Renderer* r, render::GpuContext* gpu, ByteSpan env0) {
     p_ = SunParams::from_env0(env0);
-    if (tex_.valid() || !p_.enabled) return;
+    if (tex_.valid() || !p_.enabled || platform::dc_paths()) return; // (the Dreamcast draws none yet)
     std::optional<Bytes> data = vfs.read("race/glare.img");
     if (!data) return;
     try {

@@ -180,6 +180,7 @@ void RaceScreen::keep_suspended() {
 }
 
 void RaceScreen::suspend_for_background(App& app) {
+    if (platform::dc_paths()) return; // (nothing to come back to on a console)
     // Quiet, inside the event itself: no message and no exit, the player is leaving the game. A failure only logs and
     // never destroys the save before it (the store writes beside it, then renames).
     const SuspendWriteOutcome out = write_suspend_checkpoint(app, race::suspend::SaveKind::Background);

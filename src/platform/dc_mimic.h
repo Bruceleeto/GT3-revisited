@@ -23,5 +23,7 @@ void dc_heap_report(int frame);
 // Textures made while on are in VRAM alone on the Dreamcast (the fonts): not counted.
 void dc_vram_only(bool on);
 void dc_hold_drawn(const std::string& course, const std::vector<std::string>& cars);
+// A race closed: its course's and cars' models let go (on the Dreamcast the real ones, dc_race_view.cpp).
+void dc_release_drawn();
 
 } // namespace gt3r::platform
