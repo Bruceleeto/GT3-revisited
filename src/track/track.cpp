@@ -137,7 +137,7 @@ struct UniformGrid {
 };
 
 float wrap(float s, float len) {
-    if (len <= 0) return s;
+    if (len <= 0 || (s >= 0 && s < len)) return s; // (nearly always: no division)
     s = std::fmod(s, len);
     return s < 0 ? s + len : s;
 }
@@ -616,7 +616,7 @@ TrackPosition Track::locate(const sim::Vec3& p, float hint, float hint_window) c
     //    continuous and monotonic along any forward path between the lines.
     for (int pass = 0; pass < 2; ++pass) {
         for (size_t i = 0; i < n; ++i) {
-            size_t j = (i + 1) % n;
+            size_t j = i + 1 < n ? i + 1 : 0;
             float s0 = m.cs[i], s1 = j ? m.cs[j] : m.cs[0] + length_;
             if (use_hint && outside_window(s0, s1)) continue;
             const sim::Vec3 &a = m.cpts[i], &b = m.cpts[j], &ta = m.gdir[i], &tb = m.gdir[j];
@@ -655,7 +655,7 @@ TrackPosition Track::locate(const sim::Vec3& p, float hint, float hint_window) c
     use_hint = hint >= 0 && length_ > 0;
     for (int pass = 0; pass < 2; ++pass) {
         for (size_t i = 0; i < n; ++i) {
-            size_t j = (i + 1) % n;
+            size_t j = i + 1 < n ? i + 1 : 0;
             float s0 = m.cs[i], s1 = j ? m.cs[j] : m.cs[0] + length_;
             if (use_hint && outside_window(s0, s1)) continue;
             const sim::Vec3 &a = m.cpts[i], &b = m.cpts[j];
@@ -695,7 +695,7 @@ sim::Vec3 Track::point_at(float s, float lateral) const {
     } else {
         i = size_t(std::upper_bound(m.cs.begin(), m.cs.end(), s) - m.cs.begin()) - 1;
     }
-    size_t j = (i + 1) % n;
+    size_t j = i + 1 < n ? i + 1 : 0;
     float s0 = m.cs[i], s1 = j ? m.cs[j] : m.cs[0] + length_;
     float f = s1 > s0 ? std::clamp((s - s0) / (s1 - s0), 0.f, 1.f) : 0.f;
     // Same interpolation as the gate search in locate(): linear blend
