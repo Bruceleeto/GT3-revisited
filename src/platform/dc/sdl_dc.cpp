@@ -89,7 +89,27 @@ struct Tex : SDL_Texture {
     size_t dt_head = 0, dt_bytes = 0;
     bool dirty = false;        // ram newer than vram
     uint64_t used = 0;         // the frame it was last drawn
+    int bank = 0;              // a 4-bit texture's palette bank + 1 (dc_texture_pair): in VRAM for good, no copy in RAM
+    bool owns_vram = true;     // (the second of a pair draws the first's texels)
 };
+
+// The PVR's palette RAM as 64 banks of 16 ARGB8888 colours, shared by the textures that have the same ones.
+struct Bank {
+    uint32_t c[16];
+    int users = 0;
+};
+Bank g_banks[64];
+int take_bank(const uint32_t (&c)[16]) {
+    for (int b = 0; b < 64; ++b)
+        if (g_banks[b].users && !std::memcmp(g_banks[b].c, c, sizeof c)) return ++g_banks[b].users, b;
+    for (int b = 0; b < 64; ++b)
+        if (!g_banks[b].users) {
+            std::memcpy(g_banks[b].c, c, sizeof c);
+            for (int k = 0; k < 16; ++k) pvr_set_pal_entry(uint32_t(b * 16 + k), c[k]);
+            return ++g_banks[b].users, b;
+        }
+    return -1;
+}
 
 std::vector<Tex*> g_textures; // (the static ones: those that can be put out of VRAM)
 
@@ -221,8 +241,10 @@ void add_texture(Tex* t, const V* quad_or_tris, size_t n, Map map, uint32_t col)
 pvr_poly_hdr_t header_for(Tex* t, SDL_BlendMode blend, bool nearest) {
     pvr_poly_cxt_t cxt;
     if (t)
-        pvr_poly_cxt_txr(&cxt, PVR_LIST_TR_POLY, PVR_TXRFMT_ARGB4444 | PVR_TXRFMT_NONTWIDDLED, t->tw, t->th, t->vram,
-                         nearest ? PVR_FILTER_NONE : PVR_FILTER_BILINEAR);
+        pvr_poly_cxt_txr(&cxt, PVR_LIST_TR_POLY,
+                         t->bank ? PVR_TXRFMT_PAL4BPP | PVR_TXRFMT_4BPP_PAL(t->bank - 1)
+                                 : PVR_TXRFMT_ARGB4444 | PVR_TXRFMT_NONTWIDDLED,
+                         t->tw, t->th, t->vram, nearest ? PVR_FILTER_NONE : PVR_FILTER_BILINEAR);
     else
         pvr_poly_cxt_col(&cxt, PVR_LIST_TR_POLY);
     cxt.gen.culling = PVR_CULLING_NONE;
@@ -280,6 +302,7 @@ void pvr_start() {
     p.autosort_disabled = 1;
     p.opb_overflow_count = 3;
     R.pvr = pvr_init(&p) == 0;
+    if (R.pvr) pvr_set_pal_format(PVR_PAL_ARGB8888);
 }
 
 // The texture in VRAM for this frame: put in (its pixels uploaded), other textures put out for room if need be.
@@ -893,7 +916,8 @@ void SDL_DestroyTexture(SDL_Texture* t) {
     if (!t) return;
     Tex* x = tex_of(t);
     if (R.target == x) R.target = nullptr;
-    if (x->vram) pvr_mem_free(x->vram);
+    if (x->vram && x->owns_vram) pvr_mem_free(x->vram);
+    if (x->bank) --g_banks[x->bank - 1].users;
     g_textures.erase(std::remove(g_textures.begin(), g_textures.end(), x), g_textures.end());
     delete x;
 }
@@ -903,6 +927,72 @@ bool SDL_GetTextureSize(SDL_Texture* t, float* w, float* h) {
     if (h) *h = float(t->h);
     return true;
 }
+// Two RGBA images of one size drawn over each other (a font's two variants): with at most 16 pairs of colours between
+// them, one 4-bit texture in VRAM for good seen through two palettes, and no copy in RAM (Moon Engine's
+// plat_texture_create_pair). False when they have more, or no room: make ordinary textures then.
+extern "C++" bool dc_texture_pair(int w, int h, const void* rgba_a, const void* rgba_b, SDL_Texture** ta, SDL_Texture** tb) {
+    pvr_start();
+    if (!R.pvr || w <= 0 || h <= 0 || w > 1024 || h > 1024) return false;
+    const uint32_t* a = static_cast<const uint32_t*>(rgba_a);
+    const uint32_t* b = static_cast<const uint32_t*>(rgba_b);
+    uint32_t c[2][16] = {};
+    int used = 0;
+    std::vector<uint8_t> texel(size_t(w) * h);
+    auto to_argb = [](uint32_t rgba) { // (the bytes R G B A in memory)
+        const uint8_t* p = reinterpret_cast<const uint8_t*>(&rgba);
+        return uint32_t(p[3]) << 24 | uint32_t(p[0]) << 16 | uint32_t(p[1]) << 8 | p[2];
+    };
+    for (size_t i = 0, k = 0; i < texel.size(); ++i) {
+        const uint32_t v = to_argb(a[i]), o = to_argb(b[i]);
+        if (int(k) >= used || c[0][k] != v || c[1][k] != o)
+            for (k = 0; int(k) < used && (c[0][k] != v || c[1][k] != o);) ++k;
+        if (k == 16) return false;
+        if (int(k) == used) c[0][k] = v, c[1][k] = o, ++used;
+        texel[i] = uint8_t(k);
+    }
+    const int tw = pow2(w), th = pow2(h);
+    const size_t bytes = size_t(tw) * th / 2;
+    pvr_ptr_t vram = pvr_mem_malloc(bytes);
+    if (!vram) return false;
+    const int bank0 = take_bank(c[0]), bank1 = bank0 < 0 ? -1 : take_bank(c[1]);
+    if (bank1 < 0) {
+        if (bank0 >= 0) --g_banks[bank0].users;
+        pvr_mem_free(vram);
+        return false;
+    }
+    // Twiddled (the PVR's paletted textures are): a long texture is a row of squares of its short side, each in Morton
+    // order, y in the low bit; rows and columns past the image repeat its edge.
+    auto spread = [](unsigned v) {
+        unsigned r = 0;
+        for (int k = 0; k < 10; ++k) r |= ((v >> k) & 1u) << (2 * k);
+        return r;
+    };
+    const int small = std::min(tw, th);
+    int bits = 0;
+    while ((1 << bits) < small) ++bits;
+    std::vector<uint8_t> out(bytes);
+    for (int y = 0; y < th; ++y) {
+        const int sy = std::min(y, h - 1);
+        for (int x = 0; x < tw; ++x) {
+            const int k = texel[size_t(sy) * w + size_t(std::min(x, w - 1))];
+            const unsigned at = (unsigned(x >> bits) + unsigned(y >> bits)) << (2 * bits) |
+                                spread(unsigned(x) & unsigned(small - 1)) << 1 | spread(unsigned(y) & unsigned(small - 1));
+            out[at >> 1] |= uint8_t(k << ((at & 1) * 4));
+        }
+    }
+    pvr_txr_load(out.data(), vram, bytes);
+    Tex* t[2];
+    for (int i = 0; i < 2; ++i) {
+        t[i] = new Tex();
+        t[i]->format = SDL_PIXELFORMAT_RGBA32, t[i]->w = w, t[i]->h = h, t[i]->refcount = 1;
+        t[i]->tw = tw, t[i]->th = th, t[i]->vram = vram;
+        t[i]->bank = (i ? bank1 : bank0) + 1;
+        t[i]->owns_vram = i == 0;
+    }
+    *ta = t[0], *tb = t[1];
+    return true;
+}
+
 extern "C++" SDL_Texture* dc_texture(unsigned kind, int w, int h, std::shared_ptr<const gt3r::Bytes> data) {
     if (kind == 0) {
         if (!data || data->size() < size_t(w) * h * 2) return nullptr;

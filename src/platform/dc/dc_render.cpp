@@ -9,11 +9,13 @@
 #include <dc/pvr.h>
 #include <dc/video.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <vector>
 
 namespace {
 
@@ -30,13 +32,58 @@ struct Tex {
     pvr_poly_hdr_t hdr[KINDS][2]; // [kind][culled]
 };
 
+// A vertex packed as Moon Engine's DCM_PACKED (12 bytes, not dcm_vert's 24): its position on its group's grid, its
+// texture coordinates in steps of the group's, its colour an index into the set's table.
+struct Pv {
+    uint16_t p[3];
+    int16_t uv[2];
+    uint16_t colour;
+};
+struct Grid {
+    float origin[3], step, uv_step;
+};
 struct Set {
     dcm_set n;
     dcm_group* g;
     dcm_strip* s;
-    dcm_vert* v;
-    uint8_t* lists; // per group: bit k, it has strips for list k (OP, PT, TR)
+    Pv* v;
+    Grid* grid;       // per group
+    uint32_t* colour; // the set's colours (ARGB)
+    uint8_t* lists;   // per group: bit k, it has strips for list k (OP, PT, TR)
 };
+
+// The group's vertices packed. Positions on a 1/256 m grid that every group shares (so a corner two groups have packs
+// the same in both: no cracks), coarser for a group too big for 16 bits; texture coordinates in a power-of-two step that
+// fits the group's. False: more than 65536 colours.
+bool pack_group(const dcm_vert* v, unsigned n, const dcm_group& g, Grid& grid, Pv* out, std::vector<uint32_t>& colours,
+                std::vector<std::pair<uint32_t, uint16_t>>& index) {
+    float ext = 0, uv = 0;
+    for (int k = 0; k < 3; ++k) ext = std::max(ext, g.hi[k] - g.lo[k]);
+    for (unsigned i = 0; i < n; ++i) uv = std::max({uv, std::fabs(v[i].u), std::fabs(v[i].v)});
+    float step = 1.0f / 256;
+    while ((ext + 2 * step) / step > 65535 && step < 64) step *= 2;
+    float uvs = 1.0f / 4096;
+    while (uv / uvs > 32767 && uvs < 1024) uvs *= 2;
+    for (int k = 0; k < 3; ++k) grid.origin[k] = std::floor(g.lo[k] / step) * step;
+    grid.step = step, grid.uv_step = uvs;
+    for (unsigned i = 0; i < n; ++i) {
+        const float x[3] = {v[i].x, v[i].y, v[i].z};
+        for (int k = 0; k < 3; ++k)
+            // (x / step exact for a power-of-two step: the same corner the same units in every group)
+            out[i].p[k] = uint16_t(std::clamp(std::lround(x[k] / step) - std::lround(grid.origin[k] / step), 0L, 65535L));
+        out[i].uv[0] = int16_t(std::clamp(std::lround(v[i].u / uvs), -32768L, 32767L));
+        out[i].uv[1] = int16_t(std::clamp(std::lround(v[i].v / uvs), -32768L, 32767L));
+        auto it = std::lower_bound(index.begin(), index.end(), v[i].argb,
+                                   [](const std::pair<uint32_t, uint16_t>& e, uint32_t c) { return e.first < c; });
+        if (it == index.end() || it->first != v[i].argb) {
+            if (colours.size() == 65536) return false;
+            it = index.insert(it, {v[i].argb, uint16_t(colours.size())});
+            colours.push_back(v[i].argb);
+        }
+        out[i].colour = it->second;
+    }
+    return true;
+}
 
 pvr_poly_hdr_t untextured[KINDS][2];
 
@@ -97,7 +144,7 @@ extern "C" void dc_course_free(dc_course* c) {
     for (int i = 0; i < c->ntex; ++i)
         if (c->tex[i].vram) pvr_mem_free(c->tex[i].vram);
     std::free(c->tex);
-    for (Set& s : c->set) std::free(s.g), std::free(s.s), std::free(s.v), std::free(s.lists);
+    for (Set& s : c->set) std::free(s.g), std::free(s.s), std::free(s.v), std::free(s.grid), std::free(s.colour), std::free(s.lists);
     std::free(c);
 }
 
@@ -151,11 +198,32 @@ extern "C" dc_course* dc_course_load(const char* path) {
         if (!read_all(f, &d.n, sizeof d.n)) goto fail;
         d.g = static_cast<dcm_group*>(std::malloc(sizeof(dcm_group) * d.n.ngroups + 1));
         d.s = static_cast<dcm_strip*>(std::malloc(sizeof(dcm_strip) * d.n.nstrips + 1));
-        d.v = static_cast<dcm_vert*>(std::malloc(sizeof(dcm_vert) * d.n.nverts + 1));
+        d.v = static_cast<Pv*>(std::malloc(sizeof(Pv) * d.n.nverts + 1));
+        d.grid = static_cast<Grid*>(std::malloc(sizeof(Grid) * d.n.ngroups + 1));
         d.lists = static_cast<uint8_t*>(std::calloc(d.n.ngroups + 1, 1));
-        if (!d.g || !d.s || !d.v || !d.lists || !read_all(f, d.g, sizeof(dcm_group) * d.n.ngroups) ||
-            !read_all(f, d.s, sizeof(dcm_strip) * d.n.nstrips) || !read_all(f, d.v, sizeof(dcm_vert) * d.n.nverts))
+        if (!d.g || !d.s || !d.v || !d.grid || !d.lists || !read_all(f, d.g, sizeof(dcm_group) * d.n.ngroups) ||
+            !read_all(f, d.s, sizeof(dcm_strip) * d.n.nstrips))
             goto fail;
+        {
+            // the vertices a group at a time (the groups' in file order), packed as they come
+            const long base = std::ftell(f);
+            std::vector<dcm_vert> in;
+            std::vector<uint32_t> colours;
+            std::vector<std::pair<uint32_t, uint16_t>> index;
+            for (uint32_t gi = 0; gi < d.n.ngroups; ++gi) {
+                const dcm_group& g = d.g[gi];
+                if (size_t(g.first_vert) + g.nverts > d.n.nverts) goto fail;
+                in.resize(g.nverts);
+                if (std::fseek(f, base + long(g.first_vert) * long(sizeof(dcm_vert)), SEEK_SET) ||
+                    !read_all(f, in.data(), sizeof(dcm_vert) * g.nverts) ||
+                    !pack_group(in.data(), g.nverts, g, d.grid[gi], d.v + g.first_vert, colours, index))
+                    goto fail;
+            }
+            if (std::fseek(f, base + long(d.n.nverts) * long(sizeof(dcm_vert)), SEEK_SET)) goto fail;
+            d.colour = static_cast<uint32_t*>(std::malloc(4 * colours.size() + 4));
+            if (!d.colour) goto fail;
+            std::memcpy(d.colour, colours.data(), 4 * colours.size());
+        }
         for (uint32_t gi = 0; gi < d.n.ngroups; ++gi)
             for (uint32_t si = 0; si < d.g[gi].nstrips; ++si) {
                 const uint8_t fl = d.s[d.g[gi].first_strip + si].flags;
@@ -277,14 +345,23 @@ void draw_set(const dc_course* c, const Set& d, const float m[12], int list, boo
             if (!nb) return;
             buf = nb, cap = g.nverts;
         }
-        // the group's vertices into camera space, once each
-        const dcm_vert* v = d.v + g.first_vert;
+        // the group's vertices into camera space, once each: the grid's step and origin folded into the rows
+        const Pv* v = d.v + g.first_vert;
+        const Grid& gr = d.grid[gi];
+        float gm[12];
+        for (int r = 0; r < 3; ++r) {
+            const float* a = m + r * 4;
+            gm[r * 4 + 0] = a[0] * gr.step, gm[r * 4 + 1] = a[1] * gr.step, gm[r * 4 + 2] = a[2] * gr.step;
+            gm[r * 4 + 3] = a[0] * gr.origin[0] + a[1] * gr.origin[1] + a[2] * gr.origin[2] + a[3];
+        }
+        const float uvs = gr.uv_step;
         for (unsigned i = 0; i < g.nverts; ++i) {
             Cv& o = buf[i];
-            o.x = m[0] * v[i].x + m[1] * v[i].y + m[2] * v[i].z + m[3];
-            o.y = m[4] * v[i].x + m[5] * v[i].y + m[6] * v[i].z + m[7];
-            o.z = m[8] * v[i].x + m[9] * v[i].y + m[10] * v[i].z + m[11];
-            o.u = v[i].u, o.v = v[i].v, o.argb = v[i].argb;
+            const float px = float(v[i].p[0]), py = float(v[i].p[1]), pz = float(v[i].p[2]);
+            o.x = gm[0] * px + gm[1] * py + gm[2] * pz + gm[3];
+            o.y = gm[4] * px + gm[5] * py + gm[6] * pz + gm[7];
+            o.z = gm[8] * px + gm[9] * py + gm[10] * pz + gm[11];
+            o.u = float(v[i].uv[0]) * uvs, o.v = float(v[i].uv[1]) * uvs, o.argb = d.colour[v[i].colour];
             const float sx = focal * o.x, sy = focal * o.y;
             o.oc = outcode(o.x, o.y, o.z, false) | uint32_t(std::fabs(sx) > 4096 * o.z || std::fabs(sy) > 4096 * o.z) << 5;
         }

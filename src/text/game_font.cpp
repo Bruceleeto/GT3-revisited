@@ -6,6 +6,10 @@
 #include <algorithm>
 #include <mutex>
 
+#ifdef _arch_dreamcast
+#include "platform/dc/sdl_dc.h"
+#endif
+
 namespace gt3r::text {
 
 namespace {
@@ -183,6 +187,26 @@ bool GameFonts::load(const Vfs& vfs, SDL_Renderer* renderer) {
     for (const FontFile& file : data_->files)
         for (const LatinFont& lf : file.fonts) {
             auto f = std::unique_ptr<GameFont>(new GameFont(this, &lf));
+#ifdef _arch_dreamcast
+            // Both variants (the letters and their outlines) as one 4-bit texture through two palettes, kept in VRAM
+            // and not in RAM: their pixels go once it is made.
+            static_assert(kFontVariants == 2);
+            if (data_->dc_atlas.size() < (index + 1) * kFontVariants) data_->dc_atlas.resize((index + 1) * kFontVariants);
+            if (const Tex1::Image &a = lf.atlas[0], &b = lf.atlas[1];
+                !data_->dc_atlas[index * 2] && a.width && a.height && a.width == b.width && a.height == b.height &&
+                a.rgba.size() == size_t(a.width) * a.height && b.rgba.size() == a.rgba.size()) {
+                SDL_Texture *ta = nullptr, *tb = nullptr;
+                if (dc_texture_pair(int(a.width), int(a.height), a.rgba.data(), b.rgba.data(), &ta, &tb)) {
+                    for (SDL_Texture* t : {ta, tb}) {
+                        SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
+                        SDL_SetTextureScaleMode(t, SDL_SCALEMODE_LINEAR);
+                    }
+                    data_->dc_atlas[index * 2] = ta, data_->dc_atlas[index * 2 + 1] = tb;
+                    std::vector<u32>().swap(const_cast<Tex1::Image&>(a).rgba);
+                    std::vector<u32>().swap(const_cast<Tex1::Image&>(b).rgba);
+                }
+            }
+#endif
             for (int v = 0; v < kFontVariants; ++v) {
                 const Tex1::Image& img = lf.atlas[v];
                 const Tex1::Image& shown = lf.pack_atlas[v].width ? lf.pack_atlas[v] : img;
