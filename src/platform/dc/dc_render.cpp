@@ -40,8 +40,9 @@ struct Tex {
 struct Pv {
     uint16_t p[3];
     int16_t uv[2];
-    uint16_t colour;
+    uint16_t colour; // LAST: its strip ends here
 };
+constexpr uint16_t LAST = 0x8000;
 struct Grid {
     float origin[3], step, uv_step;
 };
@@ -60,7 +61,7 @@ struct Set {
 
 // The group's vertices packed. Positions on a 1/256 m grid that every group shares (so a corner two groups have packs
 // the same in both: no cracks), coarser for a group too big for 16 bits; texture coordinates in a power-of-two step that
-// fits the group's. False: more than 65536 colours.
+// fits the group's. False: more than 32768 colours (Midfield, the most, has 4300).
 bool pack_group(const dcm_vert* v, unsigned n, const dcm_group& g, Grid& grid, Pv* out, std::vector<uint32_t>& colours,
                 std::vector<std::pair<uint32_t, uint16_t>>& index) {
     float ext = 0, uv = 0;
@@ -82,7 +83,7 @@ bool pack_group(const dcm_vert* v, unsigned n, const dcm_group& g, Grid& grid, P
         auto it = std::lower_bound(index.begin(), index.end(), v[i].argb,
                                    [](const std::pair<uint32_t, uint16_t>& e, uint32_t c) { return e.first < c; });
         if (it == index.end() || it->first != v[i].argb) {
-            if (colours.size() == 65536) return false;
+            if (colours.size() == LAST) return false;
             it = index.insert(it, {v[i].argb, uint16_t(colours.size())});
             colours.push_back(v[i].argb);
         }
@@ -255,8 +256,12 @@ extern "C" dc_course* dc_course_load(const char* path) {
                 goto fail;
         }
         for (uint32_t gi = 0; gi < d.n.ngroups; d.any |= d.lists[gi], ++gi)
-            for (uint32_t si = 0; si < d.g[gi].nstrips; ++si) {
-                const uint8_t fl = d.s[d.g[gi].first_strip + si].flags;
+            for (uint32_t si = 0, at = d.g[gi].first_vert; si < d.g[gi].nstrips; ++si) {
+                const dcm_strip& s = d.s[d.g[gi].first_strip + si];
+                const uint8_t fl = s.flags;
+                at += s.len;
+                if (!s.len || at > d.n.nverts) goto fail;
+                d.v[at - 1].colour |= LAST;
                 d.lists[gi] |= uint8_t(1u << (fl & DCM_STRIP_BLEND ? TR : fl & DCM_STRIP_ALPHA_TEST ? PT : OP));
             }
     }
@@ -325,19 +330,31 @@ void send_run(const Cv* c, int n, bool fogged) {
     }
 }
 
-// A strip whose group is wholly on the screen, its colours the file's: from its packed vertices through the matrix unit (as
-// draw_set loaded it) to the store queue.
-template <bool Fog> void send_packed(const Pv* v, int n, const uint32_t* colour, float uvs) {
-    const float x0 = cx, y0 = cy, ds = depth_scale, most = fog_most * 255, near = fog_near;
-    for (const Pv* const last = v + n - 1; v <= last; ++v) {
-        __builtin_prefetch(v + 4);
-        const shz_vec3_t p = shz_xmtrx_transform_point3(shz_vec3_init(float(v->p[0]), float(v->p[1]), float(v->p[2])));
-        const float iz = shz_invf_fsrra(p.z);
-        uint32_t fog = 0;
-        if (Fog && near * iz < 1) fog = uint32_t(int(most * (1 - near * iz))) << 24;
-        put(v == last ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX, x0 + p.x * iz, y0 - p.y * iz, iz * ds, float(v->uv[0]) * uvs,
-            float(v->uv[1]) * uvs, colour[v->colour], fog);
+#ifdef __sh__
+// (dc_run.cpp)
+struct dc_run {
+    const uint32_t* colour;
+    float uvs, ds;
+    uint32_t cmd, index, last;
+};
+extern "C" uint32_t dc_run_strips(uint32_t sq, const Pv* v, unsigned n, const dc_run* k);
+extern "C" uint32_t dc_run_strips_fogged(uint32_t sq, const Pv* v, unsigned n, const dc_run* k);
+#endif
+
+// Strips one after another, their colours the file's, all in front of the near plane (the PVR cuts what is off the screen):
+// from the packed vertices through the matrix unit (screen_matrix) to the store queues.
+void send_run_packed(const Pv* v, unsigned n, const uint32_t* colour, float uvs, bool fogged) {
+#ifdef __sh__
+    const dc_run k = {colour, uvs, depth_scale, PVR_CMD_VERTEX, LAST - 1u, PVR_CMD_VERTEX_EOL ^ PVR_CMD_VERTEX};
+    pvr_dr_addr = (fogged ? dc_run_strips_fogged : dc_run_strips)(pvr_dr_addr, v, n, &k);
+#else // (the same in C++)
+    for (const Pv* const end = v + n; v != end; ++v) {
+        const shz_vec4_t p = shz_xmtrx_transform_vec4(shz_vec4_init(float(v->p[0]), float(v->p[1]), float(v->p[2]), 1));
+        const float iz = shz_invf_fsrra(p.w), f = p.x * iz;
+        put(v->colour & LAST ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX, p.y * iz, p.z * iz, iz * depth_scale, float(v->uv[0]) * uvs,
+            float(v->uv[1]) * uvs, colour[v->colour & (LAST - 1)], fogged && f > 0 ? uint32_t(int(f)) << 24 : 0);
     }
+#endif
 }
 
 Cv lerp(const Cv& a, const Cv& b) {
@@ -381,6 +398,24 @@ void load_matrix(const float m[12], const Grid* gr) {
     shz_xmtrx_load_rows_3x4(&row[0], &row[1], &row[2]);
 }
 
+// The same for send_run_packed: the screen's x and y times the depth, and the depth, in the last three rows; in
+// the first the fog (0..255, below 0 for none) times the depth.
+void screen_matrix(const float m[12], const Grid& gr) {
+    shz_vec4_t row[4];
+    const float s = gr.step, fx[3] = {focal, -focal, 1}, c[3] = {cx, cy, 0};
+    float w[4];
+    for (int r = 2; r >= 0; --r) {
+        const float* a = m + r * 4;
+        float q[4] = {a[0] * s, a[1] * s, a[2] * s, a[0] * gr.origin[0] + a[1] * gr.origin[1] + a[2] * gr.origin[2] + a[3]};
+        if (r == 2) std::memcpy(w, q, sizeof w);
+        for (int k = 0; k < 4; ++k) q[k] = q[k] * fx[r] + w[k] * c[r];
+        row[1 + r] = shz_vec4_init(q[0], q[1], q[2], q[3]);
+    }
+    const float most = fog_most * 255;
+    row[0] = shz_vec4_init(w[0] * most, w[1] * most, w[2] * most, (w[3] - fog_near) * most);
+    shz_xmtrx_load_rows_4x4(&row[0], &row[1], &row[2], &row[3]);
+}
+
 // The scenery nodes GT3 draws from `eye` (Visibility::visible: the cell's nearest view point), a bit each.
 uint32_t in_view[2048 / 32];
 
@@ -414,7 +449,7 @@ uint32_t transform(const Pv* v, int n, Cv* o, const uint32_t* colour, float uvs,
         __builtin_prefetch(v + 4);
         const shz_vec3_t p = shz_xmtrx_transform_point3(shz_vec3_init(float(v->p[0]), float(v->p[1]), float(v->p[2])));
         o->x = p.x, o->y = p.y, o->z = p.z;
-        o->u = float(v->uv[0]) * uvs, o->v = float(v->uv[1]) * uvs, o->argb = colour[v->colour];
+        o->u = float(v->uv[0]) * uvs, o->v = float(v->uv[1]) * uvs, o->argb = colour[v->colour & (LAST - 1)];
         const uint32_t c = codes ? outcode(p) : 0;
         o->oc = c, all &= c, some |= c;
     }
@@ -650,9 +685,9 @@ void draw_set(const dc_course* c, const Set& d, const float m[12], int list, boo
         if (!seen || !(d.lists[gi] >> list & 1)) continue;
         st->groups++;
         const Grid& gr = d.grid[gi];
-        load_matrix(m, &gr);
         const float uvs = gr.uv_step;
-        const bool fogged = seen & FOGGED, whole = !(seen & (SIDES | CUT));
+        const bool fogged = seen & FOGGED, whole = !(seen & (SIDES | CUT)), ahead = !(seen & CUT);
+        int loaded = 0; // the matrix unit: 1 load_matrix's, 2 screen_matrix's
         const Pv* v = d.v + g.first_vert;
         const int8_t(*nb)[4] = d.normal ? d.normal + g.first_vert : nullptr;
         const dcm_strip* sp = d.s + g.first_strip;
@@ -664,11 +699,14 @@ void draw_set(const dc_course* c, const Set& d, const float m[12], int list, boo
             const bool cull = s.flags & DCM_STRIP_CULL;
             const Tex* t = s.tex >= 0 && s.tex < c->ntex ? &c->tex[s.tex] : nullptr;
             const bool flat = t && !t->vram; // not in VRAM: its mean colour, modulated
-            if (whole && s.mode == DCM_PRELIT && !flat && kind < ADD) {
+            if (ahead && s.mode == DCM_PRELIT && !flat && kind < ADD) {
                 header(t, kind, cull);
+                if (loaded != 2) screen_matrix(m, gr), loaded = 2;
+                // the strips after it that are drawn alike go with it
+                while (si + 1 < g.nstrips && sp[si + 1].tex == s.tex && sp[si + 1].flags == s.flags && sp[si + 1].mode == s.mode)
+                    n += sp[++si].len, st->strips++;
                 st->strips++, st->verts += n;
-                if (fogged) send_packed<true>(v, int(n), d.colour, uvs);
-                else send_packed<false>(v, int(n), d.colour, uvs);
+                send_run_packed(v, n, d.colour, uvs, fogged);
                 continue;
             }
             if (s.mode != DCM_PRELIT && !look) continue;
@@ -676,6 +714,7 @@ void draw_set(const dc_course* c, const Set& d, const float m[12], int list, boo
             if (s.mode == DCM_REFLECT && !(look->reflection > 0 && (look->map[0] || look->map[1]))) continue;
             if (buf.size() < n) buf.resize(n);
             Cv* const strip = buf.data();
+            if (loaded != 1) load_matrix(m, &gr), loaded = 1;
             const uint32_t codes = transform(v, int(n), strip, d.colour, uvs, !whole);
             if (codes & 15) continue; // wholly past one side
             const auto send = [&] {
