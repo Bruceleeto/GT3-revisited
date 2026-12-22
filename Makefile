@@ -132,7 +132,9 @@ DC_PC_ONLY += $(addprefix src/,vfs/mod_archive.cpp vfs/mod_manifest.cpp vfs/mod_
   formats/pcsx2_textures.cpp race/custom_music.cpp audio/music_file.cpp audio/vorbis_decoder.cpp race/custom_paints.cpp \
   race/livery_template.cpp)
 DC_GAME_SRC := $(filter-out src/platform/dcsim/% src/app/main.cpp $(DC_PC_ONLY),$(ENGINE) $(APP))
-DC_GAME_OWN := $(filter-out src/platform/dc/main_dc.cpp,$(DC_SRC)) src/app/main.cpp # (main: KOS asks after the archive)
+DC_GAME_OWN := $(filter-out src/platform/dc/main_dc.cpp,$(DC_SRC)) src/app/main.cpp \
+  src/app/screen_gt3menu.cpp src/app/screen_movies.cpp # (main: KOS asks after the archive; the screens: only their registration names
+# them, so the linker would leave them in it)
 DC_ELF := $(BUILD)/gt3r.elf
 DC_LIB := $(BUILD)/libgt3r.a
 

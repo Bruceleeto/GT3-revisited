@@ -74,6 +74,7 @@ float MusicLibrary::gain(const CustomSong&) const { return 1; }
 void MusicLibrary::want_measured(u64) {}
 void MusicLibrary::racing() {}
 const CustomSong* MusicLibrary::find(u64) const { return nullptr; }
+const CustomSong* MusicLibrary::find_path(const std::string&) const { return nullptr; }
 void MusicLibrary::save_playlist() const {}
 } // namespace race
 

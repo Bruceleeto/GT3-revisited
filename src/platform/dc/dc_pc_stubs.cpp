@@ -9,8 +9,12 @@
 #include "app/presence.h"
 #include "app/screen_online.h"
 #include "app/screen_registry.h"
+#include "app/suspend_resume.h"
 #include "app/updates.h"
 #include "app/video_export.h"
+#include "game/gt_save.h"
+#include "menu/flow/game_flow.h"
+#include "vfs/vfs.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -43,7 +47,20 @@ std::unique_ptr<Screen> make_browser_screen(const std::string&) { return std::ma
 std::unique_ptr<Screen> make_file_browser_screen(platform::FileWindowRequest, platform::FileWindowAnswer) {
     return std::make_unique<NoScreen>();
 }
+std::unique_ptr<Screen> make_suspended_screen() { return std::make_unique<NoScreen>(); }
+std::unique_ptr<Screen> make_settings_screen(int, bool, int) { return std::make_unique<NoScreen>(); }
 std::unique_ptr<Screen> make_online_lobby_screen() { return std::make_unique<NoScreen>(); }
+
+// Suspended races: none is ever saved.
+race::suspend::SuspendSaves suspend_ux::suspend_saves(App& app) { return {game::user_data_dir(), app.vfs()->disc_key()}; }
+bool suspend_ux::resumable(App&, const race::suspend::SuspendedRun&) { return false; }
+std::string suspend_ux::resume_run(App&, const race::suspend::SuspendedRun&,
+                                   const std::function<void(const menu::flow::GameRequest&)>&) {
+    return "no suspended races";
+}
+void SuspendPrompt::open(race::suspend::SuspendedRun, std::string, std::string) {}
+SuspendPrompt::Choice SuspendPrompt::update(App&) { return Choice::None; }
+void SuspendPrompt::render(Ui&) {}
 
 std::optional<bool> run_gles_probe(int, char**) { return std::nullopt; }
 int course_field_size(const Vfs&, const std::string&) { return 0; }
