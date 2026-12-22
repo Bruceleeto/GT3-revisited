@@ -181,19 +181,39 @@ const char* race_core_name(RaceCore c) {
     return "Gran Turismo 3";
 }
 
+namespace {
+// The last course asked for (g_mutex).
+struct LastCourse {
+    u64 key = 0, program = 0;
+    const ex::ProgramData* data = nullptr;
+    std::string label;
+    std::shared_ptr<const ex::RaceCourse> course;
+} g_course;
+} // namespace
+
 std::shared_ptr<const ex::RaceCourse> exact_course(ByteSpan file, const std::string& label, const ex::ProgramData& d) {
-    static u64 key = 0, key_program = 0;
-    static const ex::ProgramData* key_data = nullptr;
-    static std::shared_ptr<const ex::RaceCourse> course;
     std::lock_guard<std::mutex> lock(g_mutex);
     const u64 k = quick_hash(file) ^ hash_bytes(ByteSpan(reinterpret_cast<const u8*>(label.data()), label.size()));
     // (and the program by its fingerprint: another disc's program data may be made where a closed one's was)
     const u64 program = d.fingerprint();
-    if (k != key || key_data != &d || key_program != program || !course) {
-        course = ex::RaceCourse::load(file, d);
-        key = k, key_data = &d, key_program = program;
+    if (k != g_course.key || g_course.data != &d || g_course.program != program || !g_course.course) {
+        g_course.course.reset(); // (the last one's memory first)
+        g_course.course = ex::RaceCourse::load(file, d);
+        g_course.key = k, g_course.data = &d, g_course.program = program, g_course.label = label;
     }
-    return course;
+    return g_course.course;
+}
+
+std::shared_ptr<const ex::RaceCourse> exact_course(const std::function<std::shared_ptr<const Bytes>()>& read,
+                                                   const std::string& label, const ex::ProgramData& d) {
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        if (g_course.course && g_course.label == label && g_course.data == &d && g_course.program == d.fingerprint())
+            return g_course.course;
+    }
+    const std::shared_ptr<const Bytes> file = read();
+    if (!file) throw std::runtime_error("missing course file " + label);
+    return exact_course(ByteSpan(*file), label, d);
 }
 
 int exact_grid_figure(const data::CarDatabase& db, const ex::ProgramData& d, const ex::Equipment& eq, bool hp) {

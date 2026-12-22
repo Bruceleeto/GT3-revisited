@@ -218,7 +218,8 @@ public:
         const bool battle = opts_.kind == ex::Conductor::Battle2P;
         humans_ = battle ? 2 : 1;
         try {
-            course_ = exact_course(opts_.course_bytes(), opts_.course, *data_);
+            course_ = opts_.read_course ? exact_course(opts_.read_course, opts_.course, *data_)
+                                        : exact_course(opts_.course_bytes(), opts_.course, *data_);
         } catch (const std::exception& e) {
             if (error) *error = std::string("exact course: ") + e.what();
             return false;

@@ -158,12 +158,7 @@ void RaceScreen::start(App& app, const Replay* replay) {
         // The menus may have read the course and built its scene while their transition ran (race/course_ahead.h).
         std::unique_ptr<race::CourseAhead> ahead = race::take_course_ahead(app.vfs(), path, ce.label, preset_.sheen);
         std::shared_ptr<const Bytes> course = ahead ? ahead->file : nullptr;
-        // The Dreamcast: the course less its drawn sections (gt3tool dc-crs: it draws from its .dcm).
-        if (!course && platform::dc_paths())
-            if (std::optional<Bytes> read = read_host_file(platform::dc_root() + "crs/" + ce.label + ".crs"))
-                course = std::make_shared<const Bytes>(std::move(*read));
-        if (!course)
-            if (std::optional<Bytes> read = app.vfs()->read(path)) course = std::make_shared<const Bytes>(std::move(*read));
+        if (!course) course = read_course_file(app, ce.label);
         // The car models' time of day from the course's Env0 flags: bit 19 eve,
         // else bit 15 night, else day.
         car_folder_ = "cars/day/";
@@ -179,7 +174,7 @@ void RaceScreen::start(App& app, const Replay* replay) {
             }
         }
         if (!course) throw FormatError("missing " + path);
-        course_bytes_ = course;
+        if (!platform::dc_paths()) course_bytes_ = course;
         car_ = car_setup_from_database(db_, ca.label);
         if (replay && !replay->car_model.empty()) launch_model_ = replay->car_model;
         // ... and its fitted wheels (issue 347: the theater's launch has no garage car, so its stock rims were drawn).
@@ -194,6 +189,11 @@ void RaceScreen::start(App& app, const Replay* replay) {
         drop_vehicle();
         track_.reset();
         track_ = make_track(*app.vfs(), *course, ce.label);
+        // The Dreamcast: the race's own course from the same file now, then the file goes.
+        if (platform::dc_paths() && !(ahead && ahead->scene) && !app.gpu()) {
+            if (load_program_data(app)) exact_course(ByteSpan(*course), ce.label, *exact_data_);
+            course.reset();
+        }
         // The road under a point, for view mode 1's procedural cameras (none off the road or on a wall).
         camera_.set_ground([this](float x, float z, float y) -> std::optional<float> {
             if (!track_) return std::nullopt;
@@ -211,7 +211,7 @@ void RaceScreen::start(App& app, const Replay* replay) {
         for (race::SceneryFade& f : scenery_fades_) f.reset();
         // The brake parts inside the race cars' wheels (loaded before every race).
         brake_parts_.reset();
-        if (std::optional<Bytes> bb = app.vfs()->read("race/brake.bin")) try {
+        if (std::optional<Bytes> bb = app.gpu() ? app.vfs()->read("race/brake.bin") : std::nullopt) try {
                 brake_parts_ = BrakeParts::parse(*bb);
             } catch (const std::exception& e) {
                 LOG_WARN("Race: race/brake.bin: %s", e.what());
@@ -273,6 +273,8 @@ void RaceScreen::start(App& app, const Replay* replay) {
                 LOG_WARN("Race: cameras/start.cam: %s", e.what());
             }
         try {
+            if (!course) course = read_course_file(app, ce.label); // (dropped above; again once this is done)
+            if (!course) throw FormatError("missing " + path);
             course::CourseFile cf = course::CourseFile::parse(*course);
             ByteSpan g = cf.section(*course, course::kSlotReplayCameras);
             hud_.set_course_map(app.renderer(), cf.section(*course, course::kSlotCourseMap));
@@ -390,8 +392,8 @@ void RaceScreen::start(App& app, const Replay* replay) {
     extra2_.stop(app.audio().voices());
     extra_.reset();
     extra2_.reset();
-    extra_.load(*app.vfs(), &engine_banks_);
-    if (two_player_) extra2_.load(*app.vfs(), &engine_banks_);
+    if (app.audio().ok()) extra_.load(*app.vfs(), &engine_banks_);
+    if (two_player_ && app.audio().ok()) extra2_.load(*app.vfs(), &engine_banks_);
     sound_car_ = car_sound_facts(car_.label);
     sound_car2_ = car_sound_facts(preset_.car2.empty() ? car_.label : preset_.car2);
     if (from_menu_ || online_) // GT mode: the garage car's fitted gearbox
@@ -817,6 +819,22 @@ bool RaceScreen::load_program_data(App& app) {
     return true;
 }
 
+// The course's file: on the Dreamcast less its drawn sections (gt3tool dc-crs: it draws from its .dcm).
+std::shared_ptr<const Bytes> RaceScreen::read_course_file(App& app, const std::string& label) const {
+    if (platform::dc_paths())
+        if (std::optional<Bytes> read = read_host_file(platform::dc_root() + "crs/" + label + ".crs"))
+            return std::make_shared<const Bytes>(std::move(*read));
+    if (std::optional<Bytes> read = app.vfs()->read(course_path(*app.vfs(), label)))
+        return std::make_shared<const Bytes>(std::move(*read));
+    return nullptr;
+}
+
+std::shared_ptr<const sim::exact::RaceCourse> RaceScreen::race_course(App& app) const {
+    const std::string& label = courses_[size_t(course_sel_)].label;
+    if (platform::dc_paths()) return exact_course([&] { return read_course_file(app, label); }, label, *exact_data_);
+    return exact_course(*course_bytes_, label, *exact_data_);
+}
+
 // What every race takes from the screen (the races' and the solo modes' set-ups add the mode, laps and player 2): the
 // program data and whose rules, the course, player 1's car and driving settings, a replay's record and the ghost.
 ExactFieldOptions RaceScreen::exact_options(App& app) {
@@ -828,7 +846,8 @@ ExactFieldOptions RaceScreen::exact_options(App& app) {
     // (The licence menu's box replaying the player's own run, run_preview_, plays that run's record as any replay.)
     if (attract_ || demo_ || (preview_ && !run_preview_) || !theater_demo_.empty()) o.rules = sim::Program::NtscU;
     else if (online_) o.rules = exact_data_ ? race::online_rules(*exact_data_) : std::optional(sim::Program::NtscU);
-    o.course_file = course_bytes_;
+    if (platform::dc_paths()) o.read_course = [this, a = &app, l = courses_[size_t(course_sel_)].label] { return read_course_file(*a, l); };
+    else o.course_file = course_bytes_;
     o.course = courses_[size_t(course_sel_)].label;
     o.player.car = launch_source_.value_or(ExactCarSource{cars_[size_t(car_sel_)].label});
     o.player.pedal_style = controls_.config().automatic ? 0 : 1;
@@ -862,6 +881,7 @@ bool RaceScreen::build_vehicle(App& app) {
         ~LetGo() { files.clear(), shared.clear(); }
     } let_go{read_files_, shared_builds_};
     drop_vehicle();
+    fit_car_database(app);
     if (!load_program_data(app)) {
         kept_opponents_.clear(); // (no race to build them for)
         kept_second_.clear();
@@ -881,7 +901,6 @@ bool RaceScreen::build_vehicle(App& app) {
         time_limit_ = 0;
         if (const data::Event* sev = db_.event(race_event_)) {
             EventStart es = event_start(*sev);
-    fit_car_database(app);
             music_start_type_ = es.type;
             // Demo races (start type 0 with a speed): every car starts moving, no countdown.
             demo_start_kmh_ = es.type == 0 && es.initial_kmh > 0 ? es.initial_kmh : 0.0f;
@@ -1062,6 +1081,7 @@ bool RaceScreen::build_vehicle(App& app) {
 // bank, as GT3's race entries do): each car's facts from the built field, else the database car's own parts (car_). Banks
 // already loaded for the same sound are kept unless `force`.
 void RaceScreen::load_player_engines(App& app, bool force) {
+    if (!app.audio().ok()) return; // (no output: no banks, here and below)
     using Pick = EnginePick;
     const RaceField* f = exact_field();
     auto pick = [&](const std::optional<CarFacts>& facts, const std::string& label) {
@@ -1300,7 +1320,7 @@ void RaceScreen::load_opponent_cars(App& app, const RaceField& f) {
     std::vector<const Opponent*> todo;
     std::set<race::KeptModels<CarVisual>::Key> queued;
     for (const Opponent& o : opponents)
-        if (!by_model[o.key] && queued.insert(o.key).second) todo.push_back(&o);
+        if (!by_model[o.key] && queued.insert(o.key).second && app.gpu()) todo.push_back(&o); // (no GPU: none to build)
     std::vector<std::shared_ptr<CarVisual>> built(todo.size());
     std::vector<render::DeferredUploads> uploads(todo.size());
     std::mutex disc;
@@ -1390,7 +1410,7 @@ void RaceScreen::load_opponent_cars(App& app, const RaceField& f) {
         sounds.push_back(c);
     }
     opp_engines_.stop(app.audio().voices());
-    opp_engines_.load(*app.vfs(), sounds, &engine_banks_);
+    if (app.audio().ok()) opp_engines_.load(*app.vfs(), sounds, &engine_banks_);
 }
 
 // A 2P battle as launched: the Options menu's catch-up, handicap and tyre damage (not on dirt), player 2's model and wheels;
@@ -1515,7 +1535,7 @@ RaceScreen::ShowroomFiles RaceScreen::read_showroom(App& app, const std::string&
         if (!*tyre) *tyre = menu_tyre(read, model);
         return **tyre;
     };
-    if (!showroom_wheels_) return s;
+    if (!showroom_wheels_ || !app.gpu()) return s;
     s.car = read_once(app, "menu/cars/" + model);
     if (s.car && !wheel.empty()) s.wheel = read_once(app, "menu/wheel/" + wheel);
     return s;
@@ -1524,7 +1544,10 @@ RaceScreen::ShowroomFiles RaceScreen::read_showroom(App& app, const std::string&
 std::vector<sim::exact::SparkPoint> RaceScreen::car_spark_points(App& app, const std::string& model) const {
     const auto [it, made] = spark_points_.try_emplace(car_folder_ + model);
     if (!made) return it->second;
+    const size_t files = read_files_.size();
     const std::shared_ptr<const Bytes> f = read_car(app, model);
+    if (!app.gpu() && read_files_.size() != files) // (read for this alone: nothing builds the car from it)
+        read_files_.erase(car_folder_ + model), read_files_.erase("cars/day/" + model);
     if (!f || !CarFile::is_car(*f)) return {};
     for (const std::array<u32, 3>& p : gt3r::car_spark_points(CarFile::parse(*f).info))
         it->second.push_back({sim::exact::F::raw(p[0]), sim::exact::F::raw(p[1]), sim::exact::F::raw(p[2])});

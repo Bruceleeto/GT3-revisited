@@ -77,6 +77,7 @@ struct ExactFieldOptions {
     // tables are its own races'). Every race steps 60 times a second (tick_hz).
     std::optional<sim::Program> rules;
     std::shared_ptr<const Bytes> course_file; // the course file (its road, AI lines, driver sets, Env0), shared
+    std::function<std::shared_ptr<const Bytes>()> read_course; // set: course_file is not kept, this reads it when needed
     ByteSpan course_bytes() const { return course_file ? ByteSpan(*course_file) : ByteSpan{}; }
     std::string course;         // its label (the course record's category)
     sim::exact::Conductor kind{}; // the race mode (SinglePlayer, Battle2P, ...)

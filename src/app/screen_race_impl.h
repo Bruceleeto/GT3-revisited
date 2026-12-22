@@ -987,7 +987,9 @@ private:
     // player 2's; unset: the car entry's label.
     std::optional<ExactCarSource> launch_source_, launch_source2_;
     // The run's course file (the exact core's course), shared with the race options.
-    std::shared_ptr<const Bytes> course_bytes_ = std::make_shared<const Bytes>();
+    std::shared_ptr<const Bytes> course_bytes_ = std::make_shared<const Bytes>(); // (empty on the Dreamcast once built)
+    std::shared_ptr<const Bytes> read_course_file(App& app, const std::string& label) const;
+    std::shared_ptr<const sim::exact::RaceCourse> race_course(App& app) const; // course_sel_'s, on exact_data_
     // The program's data every race runs on (sim::exact::ProgramData: the disc's program, the tables as values); false with
     // error_ set when there is none (no disc, or its program cannot be decoded).
     bool load_program_data(App& app);

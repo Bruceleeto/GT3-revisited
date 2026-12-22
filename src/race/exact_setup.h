@@ -10,6 +10,7 @@
 #include "sim/exact/program_data.h"
 #include "sim/exact/race.h"
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -62,6 +63,10 @@ std::optional<sim::Program> online_rules(const ex::ProgramData& d);
 ex::ProgramData online_program_data(const ex::ProgramData& d);
 // The course of a course file (the last one loaded is kept: a restart and a replay of the race reuse it).
 std::shared_ptr<const ex::RaceCourse> exact_course(ByteSpan course_file, const std::string& label, const ex::ProgramData& d);
+// The same without the file in memory (the Dreamcast drops it once the race is built): the last course asked for when it
+// is `label`, else the one built from what `read` returns.
+std::shared_ptr<const ex::RaceCourse> exact_course(const std::function<std::shared_ptr<const Bytes>()>& read,
+                                                   const std::string& label, const ex::ProgramData& d);
 
 // The equipment of a car source as GT3's race entry holds it: a garage car's parts and settings (make_equipment), an event
 // entry's variant record or an arcade car's (variant_equipment; an arcade car's tyres switched to the stage's records), a
