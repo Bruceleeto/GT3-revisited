@@ -8,6 +8,7 @@
 #   make diffharness   the original's routines beside ours -> build/linux/gt3r_diffharness
 #   make assets        extract the disc's files into pc/ (git-ignored)
 #   make dc            the Dreamcast build (KallistiOS) -> gt3r.elf: for now a headless race from /pc
+#   make cdi           gt3r.cdi, a selfboot disc that starts in a race on the test track (Midfield)
 #   make dcsim         that program for this PC on KOS's malloc in the Dreamcast's RAM -> build/dcsim/gt3r
 #                      (after make dc; DCSIM_MEGS=16 for 16 MB): what holds the memory
 #   make check         build and run the unit tests
@@ -169,7 +170,7 @@ DC_OBJ     := $(call obj,$(DC_GAME_OWN))
 
 # ---- rules -------------------------------------------------------------------
 
-.PHONY: all run tests check gt3tool diffharness assets dc dcsim clean FORCE
+.PHONY: all run tests check gt3tool diffharness assets dc cdi dcsim clean FORCE
 ifeq ($(PLATFORM),dc)
 all: $(DC_ELF)
 else
@@ -182,6 +183,21 @@ dc: build/dc/sdlinc/SDL3
 	@. /opt/toolchains/dc/kos/environ.sh && $(MAKE) --no-print-directory -j$$(nproc) PLATFORM=dc
 	@/opt/toolchains/dc/sh-elf/bin/sh-elf-strip -o gt3r.elf build/dc/gt3r.elf # (the debug info stays in build/dc)
 	@echo "  gt3r.elf"
+
+# make cdi: gt3r.cdi, a selfboot disc (mkdcdisc) with gt3r.elf and only what a race on Midfield started directly opens
+# (tools/cdi_midfield.lst), from pc/. The game reads /cd when there is no /pc; its saves go to /ram, lost at power off.
+MKDCDISC ?= mkdcdisc
+CDI_DIR  := build/cdi
+cdi: dc
+	@test -f pc/dc/crs/midfield.dcm || { echo "no pc/dc (make assets)" >&2; exit 1; }
+	$(call say,DISC,gt3r.cdi)
+	$(Q)rm -rf $(CDI_DIR) && mkdir -p $(CDI_DIR)
+	$(Q)grep -v '^#' tools/cdi_midfield.lst | while read -r f; do \
+	  test -e "pc/$$f" || { echo "missing: pc/$$f" >&2; exit 1; }; (cd pc && cp -rL --parents "$$f" ../$(CDI_DIR)/) || exit 1; done
+	$(Q)(head -n1 pc/vol/index.txt; tail -n +2 pc/vol/index.txt | while read -r n f; do \
+	  if [ -e "$(CDI_DIR)/vol/$$f" ]; then echo "$$n $$f"; fi; done) > $(CDI_DIR)/vol/index.txt # (only what is on it)
+	$(Q)printf '%s\n' '--screen race' 'GT3R_RACE=course=midfield' > $(CDI_DIR)/dc/args.txt
+	$(Q)$(MKDCDISC) -e gt3r.elf -D $(CDI_DIR) -o gt3r.cdi -n "GT3 Revisited" -N
 
 build/dc/sdlinc/SDL3: # (SDL3's headers, the host's: the PC build needs them anyway)
 	@mkdir -p $(dir $@) && ln -sfn $$($(PKG) --variable=includedir sdl3)/SDL3 $@

@@ -11,8 +11,10 @@
 namespace gt3r::platform {
 
 bool dc_paths();
-// The converted files' folder (make assets: pc/dc/): /pc/dc/ on the Dreamcast, GT3R_DC_ROOT or pc/dc/ on Linux.
+// The converted files' folder (make assets: pc/dc/): dc_data_dir()/dc/ on the Dreamcast, GT3R_DC_ROOT or pc/dc/ on Linux.
 std::string dc_root();
+// The Dreamcast's data folder: /pc through dcload, else /cd (a disc from make cdi). Not for Linux.
+const std::string& dc_data_dir();
 // Where the converted menu images are (formats/dc/dc_images.h).
 inline std::string dc_image_root() { return dc_root() + "img/"; }
 // Linux with GT3R_DC: the heap in use and its live blocks of 64 KB or more with their callers, to stderr, at the frame

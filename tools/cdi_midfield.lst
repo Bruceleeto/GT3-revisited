@@ -1,0 +1,28 @@
+# make cdi: what a race on Midfield started directly opens (traced on Linux with GT3R_DC=1), under pc/;
+# the small folders whole
+root/CORE.GT3
+vol/cameras
+vol/database
+vol/font
+vol/gameconf
+vol/race
+vol/text
+vol/tire
+vol/cars/day/ni0137
+vol/courses/EU/midfield
+vol/courses/JP/midfield
+vol/courses/UK/midfield
+vol/courses/US/midfield
+vol/menu/gt_mode.mbl
+vol/menu/BR/pause1.pmb
+vol/menu/BR/pause2.pmb
+vol/menu/BR/pause3.pmb
+vol/menu/BR/result1.pmb
+dc/program.bin
+dc/car/ni0137.dcm
+dc/crs/midfield.crs
+dc/crs/midfield.dcm
+dc/img/menu/br/pause1.pmb.dci
+dc/img/menu/br/pause2.pmb.dci
+dc/img/menu/br/pause3.pmb.dci
+dc/img/menu/br/result1.pmb.dci

@@ -30,7 +30,7 @@ int g_n;
 dc_course* car_model(const std::string& model) {
     auto [it, fresh] = g_cars.emplace(model, nullptr);
     if (fresh) {
-        const std::string path = "/pc/dc/car/" + model + ".dcm";
+        const std::string path = gt3r::platform::dc_root() + "car/" + model + ".dcm";
         if (!(it->second = dc_course_load(path.c_str()))) std::printf("race view: %s not loaded\n", path.c_str());
     }
     return it->second;
@@ -46,7 +46,7 @@ bool draw_race_view(const RaceView& v) {
         dc_course_free(g_course);
         g_course = nullptr;
         g_course_label = v.course;
-        const std::string path = "/pc/dc/crs/" + v.course + ".dcm";
+        const std::string path = dc_root() + "crs/" + v.course + ".dcm";
         if (!(g_course = dc_course_load(path.c_str()))) std::printf("race view: %s not loaded\n", path.c_str());
     }
     // the view's rectangle on the screen (the renderer's logical units to its pixels)

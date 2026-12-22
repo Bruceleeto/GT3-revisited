@@ -13,6 +13,7 @@
 
 #include <malloc.h>
 #include <pthread.h>
+#include "platform/dc_mimic.h"
 #include "platform/dc/dc_render.h"
 #include "platform/dc/sdl_dc.h"
 #define SDL_MAIN_NOIMPL // (SDL_main_func, SDL_RunApp: the declarations alone)
@@ -542,7 +543,8 @@ bool pad_button(SDL_GamepadButton b) {
 }
 
 std::string g_error;
-// The saves' folder: /pc/user (make assets makes it: dcload cannot), /pc/shots/user in a check run (tools/dc_shots.sh).
+// The saves' folder: /pc/user (make assets makes it: dcload cannot), /pc/shots/user in a check run (tools/dc_shots.sh);
+// from a disc /ram, lost at power off.
 const char* g_user = "/pc/user/";
 
 } // namespace
@@ -564,13 +566,16 @@ extern "C" {
 int SDL_EnterAppMainCallbacks(int argc, char* argv[], SDL_AppInit_func init, SDL_AppIterate_func iterate,
                               SDL_AppEvent_func event, SDL_AppQuit_func quit) {
     // A run from /pc: the folder make assets wrote, the 2D renderer alone, no movies yet.
-    // The command line: /pc, no SDL_GPU, plus /pc/dc/args.txt's lines (NAME=value sets the environment, anything else is
+    // The command line: the data folder (/pc or /cd), no SDL_GPU, plus its dc/args.txt's lines (NAME=value sets the environment, anything else is
     // an argument: e.g. "--screen race" and "GT3R_RACE=course=midfield").
     static std::vector<std::string> extra;
     static std::vector<char*> args;
     if (argc < 2) {
-        extra = {"gt3r", "/pc", "--no-gpu", "--visible"};
-        if (std::FILE* f = std::fopen("/pc/dc/args.txt", "r")) {
+        const std::string& data = gt3r::platform::dc_data_dir();
+        std::printf("data: %s\n", data.c_str());
+        if (data == "/cd") g_user = "/ram/";
+        extra = {"gt3r", data, "--no-gpu", "--visible"};
+        if (std::FILE* f = std::fopen((data + "/dc/args.txt").c_str(), "r")) {
             char line[512];
             while (std::fgets(line, sizeof line, f)) {
                 line[std::strcspn(line, "\r\n")] = 0;
@@ -706,7 +711,10 @@ bool SDL_TimeToDateTime(SDL_Time t, SDL_DateTime* dt, bool) {
 
 // ---- files ------------------------------------------------------------------------------------------------------------
 
-const char* SDL_GetBasePath(void) { return "/pc/"; }
+const char* SDL_GetBasePath(void) {
+    static const std::string base = gt3r::platform::dc_data_dir() + "/";
+    return base.c_str();
+}
 char* SDL_GetPrefPath(const char*, const char*) { return strdup(g_user); }
 const char* SDL_GetUserFolder(SDL_Folder) { return g_user; }
 bool SDL_CreateDirectory(const char* path) { return mkdir(path, 0777) == 0 || errno == EEXIST; }

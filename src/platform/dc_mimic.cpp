@@ -22,7 +22,15 @@ namespace gt3r::platform {
 
 #ifdef _arch_dreamcast
 bool dc_paths() { return true; }
-std::string dc_root() { return "/pc/dc/"; }
+const std::string& dc_data_dir() {
+    static const std::string dir = [] {
+        std::FILE* f = std::fopen("/pc/vol/index.txt", "r");
+        if (f) std::fclose(f);
+        return std::string(f ? "/pc" : "/cd");
+    }();
+    return dir;
+}
+std::string dc_root() { return dc_data_dir() + "/dc/"; }
 void dc_heap_report(int) {}
 void dc_vram_only(bool) {}
 void dc_hold_drawn(const std::string&, const std::vector<std::string>&) {}
