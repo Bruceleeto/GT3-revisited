@@ -203,12 +203,16 @@ struct ShaderCode {
     size_t spv_size;
     const char *msl, *gles, *gles_blocks, *gles_samplers;
 };
+#ifdef _arch_dreamcast // (no SDL_GPU: no shader code in the build)
+#define GT3R_SHADER_CODE(n) ::gt3r::render::ShaderCode {}
+#else
 #define GT3R_SHADER_CODE(n)                                                                                      \
     ::gt3r::render::ShaderCode {                                                                                 \
         ::gt3r::render::shaders::n##_spv, sizeof(::gt3r::render::shaders::n##_spv),                              \
             ::gt3r::render::shaders::n##_msl, ::gt3r::render::shaders::n##_gles,                                 \
             ::gt3r::render::shaders::n##_gles_blocks, ::gt3r::render::shaders::n##_gles_samplers                 \
     }
+#endif
 
 // A texture made ready for the GPU off its thread (prepare_texture): whether it is block-compressed and its mip levels, so
 // that GpuContext::acquire_prepared only creates the texture and copies them in.

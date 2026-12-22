@@ -283,7 +283,12 @@ public:
     int race_steps() const { return race_steps_; }
     const std::string& shot_path() const { return auto_shot_path_; } // --shot's file, empty without it
     // Shared SDL_GPU device for 3D views; nullptr when running 2D-only.
+#ifdef _arch_dreamcast
+    // No SDL_GPU on the Dreamcast (dc_render draws): known when compiling, so its renderer is left out of the build.
+    static constexpr render::GpuContext* gpu() { return nullptr; }
+#else
     render::GpuContext* gpu() { return gpu_.get(); }
+#endif
 #if GT3R_XR
     // The VR headset session (docs/dev/VR.md); nullptr without a headset. The 2D renderer then
     // draws into its canvases: screens may draw a stereo frame while driving.

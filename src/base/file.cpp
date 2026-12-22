@@ -40,7 +40,9 @@ std::optional<Bytes> read_host_file(const std::string& path) {
     struct stat st {};
     Bytes b(fstat(fileno(f), &st) == 0 && st.st_size > 0 ? size_t(st.st_size) : 0);
     size_t got = b.empty() ? 0 : std::fread(b.data(), 1, b.size(), f);
-    while (got == b.size()) {
+    // (more than fstat said only when a byte is left: the vector grown only then, its capacity doubling)
+    for (int c; got == b.size() && (c = std::fgetc(f)) != EOF;) {
+        b.push_back(u8(c)), ++got;
         b.resize(b.size() + 65536);
         const size_t n = std::fread(b.data() + got, 1, b.size() - got, f);
         got += n;

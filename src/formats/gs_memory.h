@@ -79,7 +79,10 @@ public:
 private:
     static constexpr u32 kBlocks = kBytes / 256;
     u32 clut_color(const Tex0& tex0, u32 index) const;
-    std::unique_ptr<u8[]> mem_;     // not cleared up front: see written_
+    static constexpr u32 kPage = 8192, kPages = kBytes / kPage;
+    void need(u32 block);
+    u8* at(size_t byte) const { return pages_[byte / kPage].get() + byte % kPage; }
+    std::unique_ptr<std::unique_ptr<u8[]>[]> pages_; // 8 KiB pages made when first written (blocks: see written_)
     std::unique_ptr<u8[]> written_; // per 256-byte block: 0 = never written, reads as zeros
 };
 

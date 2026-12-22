@@ -5,6 +5,9 @@
 
 #include "app/online_pickers.h"
 #include "app/screen_race_impl.h"
+#include "base/file.h"
+#include "platform/dc_mimic.h"
+#include "platform/race_view.h"
 #include "base/flight_recorder.h"
 #include "platform/render_scale.h"
 #include "race/course_ahead.h"
@@ -91,7 +94,9 @@ void RaceScreen::start(App& app, const Replay* replay) {
         camera_.set_shake(shake);
         camera2_.set_shake(shake);
     }
-    if (!app.gpu()) {
+    // (Without SDL_GPU the 3D goes to the platform's own renderer, platform/race_view.h, from its converted files: no
+    // course or car scenes here.)
+    if (!app.gpu() && !platform::draw_race_view && !platform::dc_paths()) {
         error_ = "The time trial needs the 3D renderer (GPU unavailable)";
         return;
     }
@@ -103,6 +108,10 @@ void RaceScreen::start(App& app, const Replay* replay) {
         // The menus may have read the course and built its scene while their transition ran (race/course_ahead.h).
         std::unique_ptr<race::CourseAhead> ahead = race::take_course_ahead(app.vfs(), path, ce.label, preset_.sheen);
         std::shared_ptr<const Bytes> course = ahead ? ahead->file : nullptr;
+        // The Dreamcast: the course less its drawn sections (gt3tool dc-crs: it draws from its .dcm).
+        if (!course && platform::dc_paths())
+            if (std::optional<Bytes> read = read_host_file(platform::dc_root() + "crs/" + ce.label + ".crs"))
+                course = std::make_shared<const Bytes>(std::move(*read));
         if (!course)
             if (std::optional<Bytes> read = app.vfs()->read(path)) course = std::make_shared<const Bytes>(std::move(*read));
         // The car models' time of day from the course's Env0 flags: bit 19 eve,
@@ -146,7 +155,7 @@ void RaceScreen::start(App& app, const Replay* replay) {
             course_scene_ = std::move(ahead->scene);
             ahead->uploads.run();
             LOG_INFO("Race: course %s built ahead by the menus", ce.label.c_str());
-        } else {
+        } else if (app.gpu()) {
             course_scene_ = std::make_unique<CourseScene>(*app.gpu(), *course, ce.label, preset_.sheen);
         }
         for (race::SceneryFade& f : scenery_fades_) f.reset();
@@ -297,7 +306,8 @@ void RaceScreen::start(App& app, const Replay* replay) {
             LOG_WARN("Race: replay cameras: %s", e.what());
         }
         LOG_INFO("Race: %s with %s (%s); track %s, %zu scenery meshes, %zu triangles", ce.label.c_str(), ca.label.c_str(),
-                 ca.model.c_str(), track_->backend_name(), course_scene_->stats().meshes, course_scene_->stats().triangles);
+                 ca.model.c_str(), track_->backend_name(), course_scene_ ? course_scene_->stats().meshes : 0,
+                 course_scene_ ? course_scene_->stats().triangles : 0);
         view_logged_ = false; // (its first frame writes the 3D view's size)
     } catch (const std::exception& e) {
         error_ = e.what();
@@ -321,7 +331,7 @@ void RaceScreen::start(App& app, const Replay* replay) {
         }
     }
     load_player_engines(app, true);
-    if (!sfx_.loaded()) {
+    if (!sfx_.loaded() && app.audio().ok()) { // (no output: not its banks)
         sfx_.load(*app.vfs());
         crss_player_.load(sfx_.banks(), sfx_.index());
     }
@@ -971,7 +981,7 @@ bool RaceScreen::build_vehicle(App& app) {
                     car2_visual_ = kept_second_.take(custom, pack, {key})[key];
                     if (car2_visual_) {
                         car2_visual_->reset_looks();
-                    } else if (f2 && !f2->empty()) {
+                    } else if (f2 && !f2->empty() && app.gpu()) {
                         const ShowroomFiles sh2 = read_showroom(app, m2, w2 ? bm2.wheel : "");
                         car2_visual_ = std::make_shared<CarVisual>(*app.gpu(), *f2, m2, ws2, paint2,
                                                                    w2 ? ByteSpan(*w2) : ByteSpan{}, bm2,
@@ -1062,17 +1072,18 @@ void RaceScreen::build_player_visual(App& app, const std::string& model, ByteSpa
     if (!wheel_file && !body_mod.wheel.empty())
         wheel_file = read_once(app, "wheel/" + body_mod.wheel), wheel_label = body_mod.wheel;
     const ShowroomFiles showroom = read_showroom(app, model, wheel_file ? wheel_label : "");
+    if (app.gpu())
     car_visual_ = std::make_unique<CarVisual>(*app.gpu(), car_file, model, car_.wheels, preset_.paint,
                                               wheel_file ? ByteSpan(*wheel_file) : ByteSpan{}, body_mod,
                                               showroom.car_span(), showroom.wheel_span(), showroom.stand_in, showroom.tyre,
                                               race::CarBuild{&shared_builds_, true,
                                                              app.generate_mod_lods() && car_detail_ != render::CarDetail::Full, per_pixel_reflections_});
-    if (brake_parts_) car_visual_->set_brake_parts(*brake_parts_);
+    if (brake_parts_ && car_visual_) car_visual_->set_brake_parts(*brake_parts_);
     camera_car_.reset();
     camera2_car_.reset();
     // The driver's side ([vr] seat_side = car): the seat the body's own driver sits in, else the
     // side of the maker's country; a mod car's own word first (CarDatabase::driver_side).
-    const DriverSeat& seat = car_visual_->driver_seat();
+    const DriverSeat seat = car_visual_ ? car_visual_->driver_seat() : DriverSeat{};
     const data::DriverSide body = seat.side < 0 ? data::DriverSide::Left : seat.side > 0 ? data::DriverSide::Right
                                                                                           : data::DriverSide::Unknown;
     const data::Car* driven = db_.car(car_.label);
@@ -1272,6 +1283,7 @@ void RaceScreen::load_opponent_cars(App& app, const RaceField& f) {
             std::unique_lock lock(disc);
             const ShowroomFiles sh = read_showroom(app, o.model, wf ? o.bm.wheel : "");
             lock.unlock();
+            if (app.gpu())
             built[k] = std::make_shared<CarVisual>(*app.gpu(), *f, o.model, ws, o.paint, wf ? ByteSpan(*wf) : ByteSpan{},
                                                    o.bm, sh.car_span(), sh.wheel_span(), in_turn(sh.stand_in),
                                                    in_turn(sh.tyre),

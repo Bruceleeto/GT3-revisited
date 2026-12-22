@@ -40,8 +40,12 @@ SDL_Texture* make_texture(SDL_Renderer* r, int w, int h, const u32* rgba) {
 // --- GameFont ----------------------------------------------------------------
 
 TextLayout GameFont::layout(float x, float y, std::string_view utf8, const TextStyle& style) const {
-    auto refs = map_unicode(utf8_decode(utf8), *data_, owner_->kanji(), owner_->jis());
-    return layout_text(refs, *data_, owner_->kanji(), x, y, options(style));
+    const std::u32string text = utf8_decode(utf8);
+    // (the kanji font read only for a text with characters past Latin: a European game may never need its MBs)
+    const bool wide = std::any_of(text.begin(), text.end(), [](char32_t c) { return c >= 0x2000; });
+    const KanjiFont* k = wide ? owner_->kanji() : nullptr;
+    auto refs = map_unicode(text, *data_, k, owner_->jis());
+    return layout_text(refs, *data_, k, x, y, options(style));
 }
 
 SDL_FPoint GameFont::measure(std::string_view utf8, const TextStyle& style) const {
@@ -50,7 +54,9 @@ SDL_FPoint GameFont::measure(std::string_view utf8, const TextStyle& style) cons
 }
 
 TextLayout GameFont::layout_game(float x, float y, ByteSpan game_text, const TextStyle& style) const {
-    return layout_text(map_game_text(game_text), *data_, owner_->kanji(), x, y, options(style));
+    std::vector<GlyphRef> refs = map_game_text(game_text);
+    const bool wide = std::any_of(refs.begin(), refs.end(), [](const GlyphRef& g) { return g.kanji; });
+    return layout_text(refs, *data_, wide ? owner_->kanji() : nullptr, x, y, options(style));
 }
 
 SDL_FPoint GameFont::measure_game(ByteSpan game_text, const TextStyle& style) const {
@@ -98,9 +104,11 @@ GameFonts::GameFonts() = default;
 GameFonts::~GameFonts() { unload(); }
 
 void GameFonts::unload() {
+#ifndef _arch_dreamcast // (the Dreamcast's are the game's: Data::dc_atlas)
     for (auto& f : fonts_)
         for (SDL_Texture*& t : f->atlas_)
             if (t) SDL_DestroyTexture(t);
+#endif
     fonts_.clear();
     data_.reset();
     for (int v = 0; v < kFontVariants; ++v) {
@@ -110,6 +118,23 @@ void GameFonts::unload() {
         kanji_slots_[v].clear();
     }
     renderer_ = nullptr;
+}
+
+const KanjiFont* GameFonts::kanji() const {
+    if (!data_) return nullptr;
+    std::call_once(data_->kanji_once, [d = data_.get()] {
+        try {
+            // The language's cell font (Korean and Chinese have their own on later discs of this engine), else the
+            // kanji font.
+            auto f = d->vfs->read(kanji_font_path(Language(d->language)));
+            if (!f) f = d->vfs->read("font/system.kf");
+            if (f) d->kanji = std::make_unique<KanjiFont>(KanjiFont::parse(*f));
+            LOG_INFO("fonts: %zu kanji", d->kanji ? d->kanji->glyph_count() : 0);
+        } catch (const std::exception& e) {
+            LOG_WARN("fonts: kanji support unavailable: %s", e.what());
+        }
+    });
+    return data_->kanji.get();
 }
 
 std::shared_ptr<const GameFonts::Data> GameFonts::shared_data(const Vfs& vfs) {
@@ -134,17 +159,16 @@ std::shared_ptr<const GameFonts::Data> GameFonts::shared_data(const Vfs& vfs) {
     }
     try {
         if (auto d = vfs.read("font/jis2uni.dat")) data->jis = JisTable::parse(*d);
-        // The language's cell font (Korean and Chinese have their own on later discs of this
-        // engine), else the kanji font.
-        auto d = vfs.read(kanji_font_path(vfs.language()));
-        if (!d) d = vfs.read("font/system.kf");
-        if (d) data->kanji = std::make_unique<KanjiFont>(KanjiFont::parse(*d));
     } catch (const std::exception& e) {
-        LOG_WARN("fonts: kanji support unavailable: %s", e.what());
+        LOG_WARN("fonts: %s", e.what());
     }
-    LOG_INFO("fonts: %zu files, %zu kanji, %zu JIS codes", files_.size(), data->kanji ? data->kanji->glyph_count() : 0,
-             data->jis.size());
+    data->vfs = &vfs; // (the kanji font when first needed: kanji())
+    LOG_INFO("fonts: %zu files, %zu JIS codes", files_.size(), data->jis.size());
     cache = data;
+#ifdef _arch_dreamcast
+    static std::shared_ptr<const Data> keep; // (its textures stay with it)
+    keep = data;
+#endif
     return data;
 }
 
@@ -152,6 +176,10 @@ bool GameFonts::load(const Vfs& vfs, SDL_Renderer* renderer) {
     unload();
     renderer_ = renderer;
     data_ = shared_data(vfs);
+#ifdef _arch_dreamcast
+    std::lock_guard<std::mutex> hold(data_->dc_lock);
+    size_t index = 0;
+#endif
     for (const FontFile& file : data_->files)
         for (const LatinFont& lf : file.fonts) {
             auto f = std::unique_ptr<GameFont>(new GameFont(this, &lf));
@@ -159,11 +187,25 @@ bool GameFonts::load(const Vfs& vfs, SDL_Renderer* renderer) {
                 const Tex1::Image& img = lf.atlas[v];
                 const Tex1::Image& shown = lf.pack_atlas[v].width ? lf.pack_atlas[v] : img;
                 if (!img.width || !img.height) continue;
+#ifdef _arch_dreamcast
+                const size_t k = index * kFontVariants + size_t(v);
+                if (data_->dc_atlas.size() <= k) data_->dc_atlas.resize(k + 1);
+                SDL_Texture*& t = data_->dc_atlas[k];
+                if (!t) {
+                    t = make_texture(renderer, int(shown.width), int(shown.height), shown.rgba.data());
+                    std::vector<u32>().swap(const_cast<Tex1::Image&>(shown).rgba);
+                }
+                f->atlas_[v] = t;
+#else
                 f->atlas_[v] = make_texture(renderer, int(shown.width), int(shown.height), shown.rgba.data());
+#endif
                 f->atlas_scale_[v][0] = float(shown.width) / float(img.width);
                 f->atlas_scale_[v][1] = float(shown.height) / float(img.height);
             }
             fonts_.push_back(std::move(f));
+#ifdef _arch_dreamcast
+            ++index;
+#endif
         }
     return loaded();
 }

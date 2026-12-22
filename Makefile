@@ -86,7 +86,7 @@ ifeq ($(PLATFORM),dc)
   CPPFLAGS := -D_GLIBCXX_USE_C99_STDIO=1 -D_GLIBCXX_USE_C99_STDLIB=1 -DGT3R_BUILD_CONFIG='"$(CONFIG)"' -DGT3R_GLES=1 \
     -Isrc -I$(GEN) -isystem build/dc/sdlinc -isystem third_party/khronos -isystem third_party/stb -isystem third_party/sh4zam/include
   CXXFLAGS := -std=gnu++23 $(OPT) -fno-lto -ffunction-sections -fdata-sections -Wall -Wno-unused-parameter -Wno-format -Wno-sign-compare -MMD -MP
-  LDLIBS   := -fno-lto -Wl,--gc-sections -lz -lm
+  LDLIBS   := -fno-lto -Wl,--gc-sections -lz -lpthread -lm
 endif
 
 # ---- sources -----------------------------------------------------------------
@@ -115,7 +115,14 @@ DC_LIB_SRC := $(filter-out src/base/log_file.cpp src/formats/ps_adpcm.cpp,$(sort
 DC_SRC := $(sort $(wildcard src/platform/dc/*.cpp))
 # The game for the Dreamcast: the app and the whole engine, SDL3's headers (the host's) with the functions it uses
 # written on KOS (src/platform/dc/sdl_*.cpp). The race test (main_dc.cpp) stays for make dcsim.
-DC_GAME_SRC := $(filter-out src/platform/dcsim/% src/app/main.cpp,$(ENGINE) $(APP))
+# The PC's own screens and services, not the game's: left out of the Dreamcast build (src/platform/dc/dc_pc_stubs.cpp stands
+# in for what the game still names).
+DC_PC_ONLY := $(addprefix src/app/,screen_event_creator.cpp screen_online.cpp online_lobby.cpp online_pickers.cpp \
+  screen_quick_race.cpp screen_save_editor.cpp screen_database.cpp screen_mods.cpp benchmark.cpp screen_new_livery.cpp \
+  screen_model_viewer.cpp screen_cars.cpp screen_menu.cpp screen_browser.cpp screen_touch_editor.cpp screen_sound.cpp \
+  screen_text.cpp screen_courses.cpp device_test.cpp video_export.cpp screen_jukebox.cpp screen_file_browser.cpp \
+  updates.cpp presence.cpp gles_probe.cpp screen_settings.cpp screen_setup.cpp screen_suspended.cpp)
+DC_GAME_SRC := $(filter-out src/platform/dcsim/% src/app/main.cpp $(DC_PC_ONLY),$(ENGINE) $(APP))
 DC_GAME_OWN := $(filter-out src/platform/dc/main_dc.cpp,$(DC_SRC)) src/app/main.cpp # (main: KOS asks after the archive)
 DC_ELF := $(BUILD)/gt3r.elf
 DC_LIB := $(BUILD)/libgt3r.a
@@ -263,6 +270,7 @@ assets: $(TOOL)
 	printf '  %-6s %s\n' ISO CORE.GT3; ./$(TOOL) iso-file "$$disc" CORE.GT3 pc/root/CORE.GT3 >/dev/null 2>&1 || { echo "failed: CORE.GT3"; exit 1; }; \
 	for c in $${DC_COURSES:-$$(ls pc/vol/courses/US)}; do printf '  %-6s %s\n' DCM "$$c"; ./$(TOOL) dc-course "$$disc" $$c pc/dc/crs/$$c.dcm 2>&1 | tail -1; done; \
 	printf '  %-6s %s\n' DC program.bin; ./$(TOOL) dc-program "$$disc" pc/dc/program.bin >/dev/null 2>&1 || { echo "failed: program.bin"; exit 1; }; \
+	printf '  %-6s %s\n' CRS courses; ./$(TOOL) dc-crs "$$disc" pc/dc/crs | tail -1; \
 	printf '  %-6s %s\n' DCI menus; ./$(TOOL) dc-images "$$disc" pc/dc/img | tail -1; \
 	printf '  %-6s %s\n' DCM cars; ./$(TOOL) dc-cars "$$disc" pc/dc/car 2>&1 | tail -1
 	@echo "left on the disc: stream/ (movies), bgm/ (music)"

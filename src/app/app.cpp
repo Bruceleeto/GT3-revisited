@@ -1,4 +1,5 @@
 #include "app/app.h"
+#include "platform/dc_mimic.h"
 #include "net/join_link.h"
 #include "base/hitch.h"
 #include "base/profiler.h"
@@ -290,7 +291,11 @@ bool App::init(int argc, char** argv) {
     // ES, not ANGLE, --gles-driver) | 0 (the fallback, --no-gpu).
     render::GpuOptions gpu_opts;
     const std::string gpu_cfg = to_lower(config_.get("video", "gpu").value_or("auto"));
+#ifdef _arch_dreamcast
+    constexpr bool use_gpu = false; // (gpu(): none on the Dreamcast)
+#else
     bool use_gpu = gpu_cfg != "0" && gpu_cfg != "off";
+#endif
     gpu_opts.gles = gpu_cfg == "gles" || gpu_cfg == "gles_driver";
     gpu_opts.angle = gpu_cfg != "gles_driver";
     gpu_opts.msaa = render::msaa_setting(config_, platform::is_mobile());
@@ -312,7 +317,11 @@ bool App::init(int argc, char** argv) {
     std::optional<float> render_scale = platform::parse_render_scale(config_.get("video", "render_scale").value_or("auto"));
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
+#ifdef _arch_dreamcast
+        if (a == "--no-gpu") {} // (always so)
+#else
         if (a == "--no-gpu") use_gpu = false;
+#endif
         else if (a == "--gles") gpu_opts.gles = true, gpu_opts.angle = true;
         else if (a == "--gles-driver") gpu_opts.gles = true, gpu_opts.angle = false;
         else if (a == "--msaa" && i + 1 < argc) gpu_opts.msaa = std::atoi(argv[++i]);
@@ -1104,6 +1113,7 @@ SDL_AppResult App::iterate() {
     // simulation time on every run (comparison screenshots are repeatable).
     if (!auto_shot_path_.empty()) dt = 1.0 / 60.0;
     frame_clock::step(16'666'667); // (with --shot: animations on the wall clock step 1/60 s too)
+    platform::dc_heap_report(frame_);
 
     // Pick up a file chosen in the (possibly asynchronous) dialog.
     std::string chosen;

@@ -11,6 +11,7 @@
 
 #include "tool.h"
 
+#include "formats/course/course_file.h"
 #include "formats/course/course_model.h"
 #include "formats/model/car_model.h"
 #include "formats/model/wheel_spec.h"
@@ -439,8 +440,28 @@ int cmd_dc_images(Disc& disc, const Args& a) {
     return 0;
 }
 
+// Every course less what only draws it (the Dreamcast draws from its .dcm): <outdir>/<label>.crs.
+int cmd_dc_crs(Disc& disc, const Args& a) {
+    Vfs vfs(&disc.volume());
+    std::filesystem::create_directories(a[0]);
+    size_t n = 0, kb_in = 0, kb_out = 0;
+    for (const std::string& name : disc.volume().list_dir("courses/US/")) {
+        if (name.empty() || name.back() == '/') continue;
+        const std::optional<Bytes> file = vfs.read("courses/US/" + name);
+        if (!file || !course::CourseFile::looks_like_course(*file)) continue;
+        std::array<Bytes, course::kSlotCount> s = course::sections_of(*file);
+        for (int slot : {int(course::kSlotScenery), 5, int(course::kSlotSky)}) s[size_t(slot)].clear();
+        const Bytes out = course::write_course_file(s);
+        if (!save(a[0] + "/" + name + ".crs", out)) return 1;
+        ++n, kb_in += file->size() >> 10, kb_out += out.size() >> 10;
+    }
+    std::printf("%zu courses, %zu KB -> %zu KB\n", n, kb_in, kb_out);
+    return 0;
+}
+
 } // namespace
 
+GT3TOOL_COMMAND(dc_crs, "dc-crs", "<outdir>", "courses less their drawn sections, for the Dreamcast's race", 1, cmd_dc_crs);
 GT3TOOL_COMMAND(dc_images, "dc-images", "<outdir>", "menu images decoded for the Dreamcast (formats/dc/dc_images.h)", 1,
                 cmd_dc_images);
 GT3TOOL_COMMAND(dc_program, "dc-program", "<out.bin>", "CORE.GT3's tables as found, for the Dreamcast (ProgramData::save)", 1,

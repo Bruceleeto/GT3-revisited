@@ -29,6 +29,7 @@
 
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -120,7 +121,7 @@ public:
     std::vector<std::string> names() const;
 
     const JisTable* jis() const { return data_ && !data_->jis.empty() ? &data_->jis : nullptr; }
-    const KanjiFont* kanji() const { return data_ ? data_->kanji.get() : nullptr; }
+    const KanjiFont* kanji() const; // (read when first asked for)
     // Game-encoded bytes -> UTF-8 using the disc's JIS table.
     std::string to_utf8(ByteSpan game_text) const { return game_text_to_utf8(game_text, jis()); }
 
@@ -138,7 +139,14 @@ private:
         int language = -1; // (Language)
         std::vector<FontFile> files;
         JisTable jis;
-        std::unique_ptr<KanjiFont> kanji;
+        const Vfs* vfs = nullptr;
+        mutable std::once_flag kanji_once;
+        mutable std::unique_ptr<KanjiFont> kanji;
+#ifdef _arch_dreamcast
+        // One texture per atlas for the whole game (font, variant), its pixels dropped once made.
+        mutable std::mutex dc_lock;
+        mutable std::vector<SDL_Texture*> dc_atlas;
+#endif
     };
     static std::shared_ptr<const Data> shared_data(const Vfs& vfs);
     SDL_Renderer* renderer_ = nullptr;

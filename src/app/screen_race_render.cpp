@@ -811,6 +811,7 @@ sim::Vec3 RaceScreen::cam_forward(const CameraRig& c) {
 }
 
 render::DrawOptions RaceScreen::draw_options() const {
+    if (!course_scene_) return {}; // (no SDL_GPU: the platform's renderer draws, platform/race_view.h)
     const float* hz = course_scene_->horizon_color();
     render::DrawOptions o;
     o.frustum_cull = true;
@@ -1102,7 +1103,9 @@ void RaceScreen::render_drive(App& app, Ui& ui) {
     frame_rect_ = rect;
     Uint64 t0 = SDL_GetPerformanceCounter();
     if (!app.gpu()) { // no SDL_GPU (the Dreamcast): the scene to the platform's own 3D, under the HUD
-        if (platform::draw_race_view) platform::draw_race_view(race_view(rect));
+        // (the player's car not drawn from inside it, as collect_items leaves it out on the PC)
+        if (platform::draw_race_view)
+            platform::draw_race_view(race_view(rect, !camera_.hides_car() && !camera_.body_blocks_view()));
     } else {
 #if GT3R_XR
     if (vr_stereo(app, split)) { // both eyes; the HUD and menus below go onto the panel in front

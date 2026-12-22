@@ -162,18 +162,25 @@ Clamp Clamp::decode(u64 v) {
 // The memory starts as zeros. Most texture sets write a few of its 16384 blocks, and a GsMemory is made
 // for each one, so instead of clearing 4 MiB each time a block is
 // cleared the first time a transfer writes to it, and a block never written reads as zeros.
-GsMemory::GsMemory() : mem_(new u8[kBytes]), written_(new u8[kBlocks]()) {}
+GsMemory::GsMemory() : pages_(new std::unique_ptr<u8[]>[kPages]), written_(new u8[kBlocks]()) {}
+
+// A block's page made when it is first written: a texture set fills a few of the 512 (not 4 MiB).
+void GsMemory::need(u32 block) {
+    std::unique_ptr<u8[]>& p = pages_[block >> 5];
+    if (!p) p.reset(new u8[kPage]);
+}
 
 void GsMemory::upload(u32 dbp, u32 dbw, u32 dpsm, u32 w, u32 h, ByteSpan src) {
     u32 bits = psm_bits(dpsm);
     if (bits == 0) throw FormatError("unsupported upload PSM");
     if (u64(w) * h * bits / 8 > src.size()) throw FormatError("texture upload larger than source data");
-    u8* m = mem_.get();
+    GsMemory& g = *this;
     u8* written = written_.get();
     const u8* s = src.data();
-    auto touch = [m, written](u32 block) {
+    auto touch = [&g, written](u32 block) {
         if (!written[block]) {
-            std::memset(m + size_t(block) * 256, 0, 256);
+            g.need(block);
+            std::memset(g.at(size_t(block) * 256), 0, 256);
             written[block] = 1;
         }
     };
@@ -182,14 +189,14 @@ void GsMemory::upload(u32 dbp, u32 dbw, u32 dpsm, u32 w, u32 h, ByteSpan src) {
         each_texel(w, h, [&](u32 x, u32 y, size_t i) {
             u32 a = addr32(dbp, dbw, x, y);
             touch(a >> 6);
-            std::memcpy(m + size_t(a) * 4, s + i * 4, 4);
+            std::memcpy(g.at(size_t(a) * 4), s + i * 4, 4);
         });
         break;
     case 0x01:
         each_texel(w, h, [&](u32 x, u32 y, size_t i) {
             u32 a = addr32(dbp, dbw, x, y);
             touch(a >> 6);
-            std::memcpy(m + size_t(a) * 4, s + i * 3, 3);
+            std::memcpy(g.at(size_t(a) * 4), s + i * 3, 3);
         });
         break;
     case 0x02:
@@ -197,14 +204,14 @@ void GsMemory::upload(u32 dbp, u32 dbw, u32 dpsm, u32 w, u32 h, ByteSpan src) {
         each_texel(w, h, [&](u32 x, u32 y, size_t i) {
             u32 a = addr16(dbp, dbw, x, y);
             touch(a >> 7);
-            std::memcpy(m + size_t(a) * 2, s + i * 2, 2);
+            std::memcpy(g.at(size_t(a) * 2), s + i * 2, 2);
         });
         break;
     case 0x13:
         each_texel(w, h, [&](u32 x, u32 y, size_t i) {
             u32 a = addr8(dbp, dbw, x, y);
             touch(a >> 8);
-            m[a] = s[i];
+            *g.at(a) = s[i];
         });
         break;
     case 0x14:
@@ -212,7 +219,7 @@ void GsMemory::upload(u32 dbp, u32 dbw, u32 dpsm, u32 w, u32 h, ByteSpan src) {
             u32 nib = (s[i >> 1] >> ((i & 1) * 4)) & 0xF;
             u32 a = addr4(dbp, dbw, x, y);
             touch(a >> 9);
-            u8& b = m[a >> 1];
+            u8& b = *g.at(a >> 1);
             b = (a & 1) ? u8((b & 0x0F) | (nib << 4)) : u8((b & 0xF0) | nib);
         });
         break;
@@ -220,20 +227,21 @@ void GsMemory::upload(u32 dbp, u32 dbw, u32 dpsm, u32 w, u32 h, ByteSpan src) {
 }
 
 void GsMemory::write_texel(u32 bp, u32 bw, u32 psm, u32 x, u32 y, u32 v) {
-    u8* m = mem_.get();
+    GsMemory& g = *this;
     auto touch = [&](u32 block) {
         if (block >= kBlocks) throw FormatError("texel past GS memory");
         if (!written_[block]) {
-            std::memset(m + size_t(block) * 256, 0, 256);
+            need(block);
+            std::memset(g.at(size_t(block) * 256), 0, 256);
             written_[block] = 1;
         }
     };
     auto word = [&](u32 a, u32 mask, u32 bits) {
         touch(a >> 6);
         u32 w;
-        std::memcpy(&w, m + size_t(a) * 4, 4);
+        std::memcpy(&w, g.at(size_t(a) * 4), 4);
         w = (w & ~mask) | (bits & mask);
-        std::memcpy(m + size_t(a) * 4, &w, 4);
+        std::memcpy(g.at(size_t(a) * 4), &w, 4);
     };
     switch (psm) {
     case 0x00: word(addr32(bp, bw, x, y), 0xFFFFFFFFu, v); break;
@@ -246,19 +254,19 @@ void GsMemory::write_texel(u32 bp, u32 bw, u32 psm, u32 x, u32 y, u32 v) {
         const u32 a = addr16(bp, bw, x, y);
         touch(a >> 7);
         const u16 h = u16(v);
-        std::memcpy(m + size_t(a) * 2, &h, 2);
+        std::memcpy(g.at(size_t(a) * 2), &h, 2);
         break;
     }
     case 0x13: {
         const u32 a = addr8(bp, bw, x, y);
         touch(a >> 8);
-        m[a] = u8(v);
+        *g.at(a) = u8(v);
         break;
     }
     case 0x14: {
         const u32 a = addr4(bp, bw, x, y);
         touch(a >> 9);
-        u8& b = m[a >> 1];
+        u8& b = *g.at(a >> 1);
         b = (a & 1) ? u8((b & 0x0F) | ((v & 0xF) << 4)) : u8((b & 0xF0) | (v & 0xF));
         break;
     }
@@ -285,7 +293,7 @@ u32 GsMemory::block_of(u32 bp, u32 bw, u32 psm, u32 x, u32 y) {
 
 const u8* GsMemory::block(u32 b) const {
     static const u8 kZeros[256] = {};
-    return b < kBlocks && written_[b] ? mem_.get() + size_t(b) * 256 : kZeros;
+    return b < kBlocks && written_[b] ? at(size_t(b) * 256) : kZeros;
 }
 
 u32 GsMemory::read_texel(u32 bp, u32 bw, u32 psm, u32 x, u32 y) const {
@@ -295,12 +303,12 @@ u32 GsMemory::read_texel(u32 bp, u32 bw, u32 psm, u32 x, u32 y) const {
 }
 
 void GsMemory::read_texels(u32 bp, u32 bw, u32 psm, u32 x0, u32 y0, u32 w, u32 h, u32* out) const {
-    const u8* m = mem_.get();
+    const GsMemory& g = *this;
     const u8* written = written_.get(); // a block never written reads as zeros
-    auto w32 = [&](u32 a) { u32 v = 0; if (written[a >> 6]) std::memcpy(&v, m + size_t(a) * 4, 4); return v; };
-    auto w16 = [&](u32 a) { u16 v = 0; if (written[a >> 7]) std::memcpy(&v, m + size_t(a) * 2, 2); return u32(v); };
-    auto w8 = [&](u32 a) { return written[a >> 8] ? u32(m[a]) : 0u; };
-    auto w4 = [&](u32 a) { return written[a >> 9] ? u32(m[a >> 1] >> ((a & 1) * 4)) & 0xF : 0u; };
+    auto w32 = [&](u32 a) { u32 v = 0; if (written[a >> 6]) std::memcpy(&v, g.at(size_t(a) * 4), 4); return v; };
+    auto w16 = [&](u32 a) { u16 v = 0; if (written[a >> 7]) std::memcpy(&v, g.at(size_t(a) * 2), 2); return u32(v); };
+    auto w8 = [&](u32 a) { return written[a >> 8] ? u32(*g.at(a)) : 0u; };
+    auto w4 = [&](u32 a) { return written[a >> 9] ? u32(*g.at(a >> 1) >> ((a & 1) * 4)) & 0xF : 0u; };
     auto fill = [&](auto texel) { each_texel(w, h, [&](u32 x, u32 y, size_t i) { out[i] = texel(x0 + x, y0 + y); }); };
     switch (psm) {
     case 0x00:

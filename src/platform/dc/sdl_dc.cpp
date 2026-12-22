@@ -12,6 +12,7 @@
 #include <SDL3/SDL.h>
 
 #include <malloc.h>
+#include <pthread.h>
 #include "platform/dc/dc_render.h"
 #include "platform/dc/sdl_dc.h"
 #define SDL_MAIN_NOIMPL // (SDL_main_func, SDL_RunApp: the declarations alone)
@@ -506,9 +507,34 @@ extern "C" {
 int SDL_EnterAppMainCallbacks(int argc, char* argv[], SDL_AppInit_func init, SDL_AppIterate_func iterate,
                               SDL_AppEvent_func event, SDL_AppQuit_func quit) {
     // A run from /pc: the folder make assets wrote, the 2D renderer alone, no movies yet.
-    static char a0[] = "gt3r", a1[] = "/pc", a2[] = "--no-gpu", a3[] = "--visible";
-    static char* args[] = {a0, a1, a2, a3, nullptr};
-    if (argc < 2) argc = 4, argv = args;
+    // The command line: /pc, no SDL_GPU, plus /pc/dc/args.txt's lines (NAME=value sets the environment, anything else is
+    // an argument: e.g. "--screen race" and "GT3R_RACE=course=midfield").
+    static std::vector<std::string> extra;
+    static std::vector<char*> args;
+    if (argc < 2) {
+        extra = {"gt3r", "/pc", "--no-gpu", "--visible"};
+        if (std::FILE* f = std::fopen("/pc/dc/args.txt", "r")) {
+            char line[512];
+            while (std::fgets(line, sizeof line, f)) {
+                line[std::strcspn(line, "\r\n")] = 0;
+                std::string l = line;
+                if (l.empty() || l[0] == '#') continue;
+                const size_t eq = l.find('='), sp = l.find(' ');
+                if (l[0] != '-' && eq != std::string::npos && (sp == std::string::npos || eq < sp))
+                    setenv(l.substr(0, eq).c_str(), l.c_str() + eq + 1, 1);
+                else
+                    for (size_t at = 0; at < l.size();) { // (split at spaces)
+                        const size_t end = std::min(l.find(' ', at), l.size());
+                        if (end > at) extra.push_back(l.substr(at, end - at));
+                        at = end + 1;
+                    }
+            }
+            std::fclose(f);
+        }
+        for (std::string& x : extra) args.push_back(x.data());
+        args.push_back(nullptr);
+        argc = int(extra.size()), argv = args.data();
+    }
     setenv("GT3R_SKIP_MOVIES", "1", 0);
     if (std::FILE* f = std::fopen("/pc/shots/menu_frames.txt", "r")) g_user = "/pc/shots/user/", std::fclose(f);
     read_pad_script();
@@ -521,19 +547,45 @@ int SDL_EnterAppMainCallbacks(int argc, char* argv[], SDL_AppInit_func init, SDL
         }
         std::fclose(f);
     }
-    void* state = nullptr;
-    SDL_AppResult r = init(&state, argc, argv);
-    while (r == SDL_APP_CONTINUE) {
-        poll_input();
-        while (r == SDL_APP_CONTINUE && !g_events.empty()) {
-            SDL_Event e = g_events.front();
-            g_events.pop_front();
-            r = event(state, &e);
+    // KOS's main thread has a small fixed stack: the game runs on a thread with kStackBytes of it (Moon Engine's
+    // dc_platform.c the same).
+    struct Run {
+        int argc;
+        char** argv;
+        SDL_AppInit_func init;
+        SDL_AppIterate_func iterate;
+        SDL_AppEvent_func event;
+        SDL_AppQuit_func quit;
+        int result;
+    } run{argc, argv, init, iterate, event, quit, 1};
+    constexpr size_t kStackBytes = 512 * 1024;
+    pthread_attr_t attr;
+    pthread_t thread;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, kStackBytes);
+    auto body = [](void* p) -> void* {
+        Run& g = *static_cast<Run*>(p);
+        void* state = nullptr;
+        SDL_AppResult r = g.init(&state, g.argc, g.argv);
+        while (r == SDL_APP_CONTINUE) {
+            poll_input();
+            while (r == SDL_APP_CONTINUE && !g_events.empty()) {
+                SDL_Event e = g_events.front();
+                g_events.pop_front();
+                r = g.event(state, &e);
+            }
+            if (r == SDL_APP_CONTINUE) r = g.iterate(state);
         }
-        if (r == SDL_APP_CONTINUE) r = iterate(state);
+        g.quit(state, r);
+        g.result = r == SDL_APP_FAILURE ? 1 : 0;
+        return nullptr;
+    };
+    if (pthread_create(&thread, &attr, body, &run)) {
+        std::printf("cannot start the game thread\n");
+        return 1;
     }
-    quit(state, r);
-    return r == SDL_APP_FAILURE ? 1 : 0;
+    pthread_join(thread, nullptr);
+    return run.result;
 }
 
 int SDL_RunApp(int argc, char* argv[], SDL_main_func main_function, void*) { return main_function(argc, argv); }
@@ -1200,4 +1252,5 @@ SDL_MouseButtonFlags SDL_GetMouseState(float* x, float* y) {
 }
 
 } // extern "C"
+
 

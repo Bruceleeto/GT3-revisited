@@ -3,6 +3,7 @@
 #include "base/log.h"
 #include <SDL3/SDL_timer.h>
 #include "formats/dc/dc_images.h"
+#include "platform/dc_mimic.h"
 #include "formats/texture_pack.h"
 #include "vfs/vfs.h"
 
@@ -17,29 +18,29 @@ MenuScene MenuScene::load(ByteSpan data, std::string path) {
     s.path_ = std::move(path);
     s.file_ = PmbFile::parse(data);
     s.images_.resize(s.file_.images.size());
-#ifdef _arch_dreamcast
-    // The images as converted offline (make assets), not decoded here through GsMemory.
-    const Uint64 t0 = SDL_GetTicks();
-    const std::string dci = dc_images::path_for("/pc/dc/img/", s.path_);
-    std::optional<std::vector<dc_images::Image>> conv = dc_images::read_file(dci);
-    if (!conv || conv->size() != s.images_.size()) {
-        LOG_WARN("%s: no converted images (%s): make assets", s.path_.c_str(), dci.c_str());
-        s.image_failures_ = s.images_.size();
+    if (platform::dc_paths()) {
+        // The images as converted offline (make assets), not decoded here through GsMemory.
+        const Uint64 t0 = SDL_GetTicks();
+        const std::string dci = dc_images::path_for(platform::dc_image_root(), s.path_);
+        std::optional<std::vector<dc_images::Image>> conv = dc_images::read_file(dci);
+        if (!conv || conv->size() != s.images_.size()) {
+            LOG_WARN("%s: no converted images (%s): make assets", s.path_.c_str(), dci.c_str());
+            s.image_failures_ = s.images_.size();
+            return s;
+        }
+        for (size_t i = 0; i < conv->size(); ++i) {
+            dc_images::Image& im = (*conv)[i];
+            if (!im.data) {
+                ++s.image_failures_;
+                continue;
+            }
+            MenuImage& out = s.images_[i];
+            out.width = im.width, out.height = im.height, out.dc_kind = im.kind;
+            out.dc = std::move(im.data);
+        }
+        LOG_INFO("%s: %zu images, %u ms", s.path_.c_str(), s.images_.size(), unsigned(SDL_GetTicks() - t0));
         return s;
     }
-    for (size_t i = 0; i < conv->size(); ++i) {
-        dc_images::Image& im = (*conv)[i];
-        if (!im.data) {
-            ++s.image_failures_;
-            continue;
-        }
-        MenuImage& out = s.images_[i];
-        out.width = im.width, out.height = im.height, out.dc_kind = im.kind;
-        out.dc = std::move(im.data);
-    }
-    LOG_INFO("%s: %zu images, %u ms", s.path_.c_str(), s.images_.size(), unsigned(SDL_GetTicks() - t0));
-    return s;
-#endif
     for (size_t i = 0; i < s.file_.images.size(); ++i) {
         try {
             Bytes tex = s.file_.image_data(data, i);
