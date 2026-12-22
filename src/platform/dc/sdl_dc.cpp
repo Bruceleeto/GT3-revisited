@@ -331,7 +331,7 @@ void pvr_start() {
     p.opb_sizes[0] = PVR_BINSIZE_16;
     p.opb_sizes[2] = PVR_BINSIZE_32;
     p.opb_sizes[4] = PVR_BINSIZE_16;
-    p.vertex_buf_size = 1024 * 1024; // (the race's 3D: up to ~40k vertices with the cars)
+    p.vertex_buf_size = 1536 * 1024; // (two of them; the race's 3D: up to ~40k vertices with the cars, 32 bytes each)
     p.autosort_disabled = 1;
     p.opb_overflow_count = 3;
     R.pvr = pvr_init(&p) == 0;
