@@ -360,7 +360,10 @@ void RaceScreen::render(App& app, Ui& ui) {
     }
     if (stage_ == Stage::Drive) render_drive(app, ui);
     else if ((from_menu_ || online_) && error_.empty()) render_loading(app, ui);
-    else render_select(app, ui);
+    else if (platform::dc_paths()) { // no picker of the PC's: black while it loads, or what went wrong
+        ui.fill(0, 0, ui.width(), ui.height(), Color{0, 0, 0, 255});
+        if (init_) ui.text_center(ui.height() / 2, Ui::clip(error_.empty() ? "The race cannot start." : error_, ui.width() - 40.0f), colors::kDim);
+    } else render_select(app, ui);
 }
 
 // The loading screen (menus §6): the game keeps drawing the transition it left the menu with
