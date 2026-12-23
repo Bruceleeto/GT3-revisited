@@ -286,21 +286,24 @@ run: $(EXE)
 # pc/vol: GT3.VOL's files, decompressed; pc/root: CORE.GT3 as it is; pc/dc: what
 # the Dreamcast draws, converted (pc/dc/crs/<course>.dcm, pc/dc/car/<model>.dcm,
 # their textures cached in pc/dc/tex). Left on the disc:
-# movies (stream/) and music (bgm/), until something can use them.
+# movies (stream/), until something can use them; the music is in pc/dc/snd,
+# converted with the sound banks (formats/dc/dc_sound.h).
 # DC_COURSES=<label>... converts only those courses; every one by default.
 ASSET_DIRS := advertise cameras cars courses database demo font gadget gameconf \
   logger menu music race replay sound text tire wheel
 assets: $(TOOL)
 	@disc="$${DISC:-$$(ls disc/*.iso | head -n1)}"; set -e; mkdir -p pc/user; \
 	for d in $(ASSET_DIRS); do printf '  %-6s %s\n' VOL "$$d/"; ./$(TOOL) extract "$$disc" "$$d/" pc/vol >/dev/null 2>&1 || { echo "failed: $$d/"; exit 1; }; done; \
-	./$(TOOL) pc-index "$$disc" pc/vol/index.txt $(addsuffix /,$(ASSET_DIRS)) >/dev/null 2>&1 || { echo "failed: index"; exit 1; }; \
+	./$(TOOL) extract "$$disc" bgm/ads.inf pc/vol >/dev/null 2>&1; \
+	./$(TOOL) pc-index "$$disc" pc/vol/index.txt $(addsuffix /,$(ASSET_DIRS)) bgm/ads.inf >/dev/null 2>&1 || { echo "failed: index"; exit 1; }; \
 	printf '  %-6s %s\n' ISO CORE.GT3; ./$(TOOL) iso-file "$$disc" CORE.GT3 pc/root/CORE.GT3 >/dev/null 2>&1 || { echo "failed: CORE.GT3"; exit 1; }; \
 	for c in $${DC_COURSES:-$$(ls pc/vol/courses/US)}; do printf '  %-6s %s\n' DCM "$$c"; ./$(TOOL) dc-course "$$disc" $$c pc/dc/crs/$$c.dcm 2>&1 | tail -1; done; \
 	printf '  %-6s %s\n' DC program.bin; ./$(TOOL) dc-program "$$disc" pc/dc/program.bin >/dev/null 2>&1 || { echo "failed: program.bin"; exit 1; }; \
 	printf '  %-6s %s\n' CRS courses; ./$(TOOL) dc-crs "$$disc" pc/dc/crs | tail -1; \
 	printf '  %-6s %s\n' DCI menus; ./$(TOOL) dc-images "$$disc" pc/dc/img | tail -1; \
-	printf '  %-6s %s\n' DCM cars; ./$(TOOL) dc-cars "$$disc" pc/dc/car 2>&1 | tail -1
-	@echo "left on the disc: stream/ (movies), bgm/ (music)"
+	printf '  %-6s %s\n' DCM cars; ./$(TOOL) dc-cars "$$disc" pc/dc/car 2>&1 | tail -1; \
+	printf '  %-6s %s\n' SND sound; ./$(TOOL) dc-sound "$$disc" pc/dc/snd 2>&1 | tail -1
+	@echo "left on the disc: stream/ (movies)"
 
 tests: $(TESTS)
 gt3tool: $(TOOL)
