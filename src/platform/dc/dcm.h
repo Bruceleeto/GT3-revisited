@@ -8,7 +8,7 @@
 //   probes[nprobes]: dcm_probe (a course's reflection maps)
 //   materials[nmats]: dcm_material
 //   vis:             a course's Vls0 as on the disc (formats/course/visibility.h), vis bytes: the nodes in view from where
-//                    the camera is
+//                    the camera is; dcm_see in front of it
 //   sets[DCM_SETS]:  (a car's: DCM_LEVELS times, GT3's models of it for near, middle and far, its brakes in the first alone)
 //                    dcm_set, then groups[ngroups], strips[nstrips], verts[nverts], and with `normals` int8_t[nverts][4]
 //                    (x y z in 1/127, 0)
@@ -69,6 +69,21 @@ typedef struct {
     float lo[3], hi[3];
     uint32_t node; // the course's scenery node it is of (dcm_header::vis)
 } dcm_group;
+
+// In front of the Vls0 in dcm_header::vis when `gt3tool dc-see` has been over the course: which groups show from where. Its
+// scenery's groups are cut small, and the PC's graphics card looked for them from all over the road. dcm_see, then
+// dcm_see_step[nsteps] down the road's middle, then `words` words a step: a bit each for the groups of DCM_WORLD, then those
+// of DCM_SHINE. For an eye over the road there, up to DCM_SEE_HIGH; the Vls0 (at `vls`) is for any other.
+#define DCM_SEE_MAGIC 0x31454553u // "SEE1"
+#define DCM_SEE_LOW 0.3f
+#define DCM_SEE_HIGH 3.5f
+typedef struct {
+    uint32_t magic, vls, nsteps, words, nworld, nshine;
+} dcm_see;
+typedef struct {
+    float p[3], d[2];  // on the road; the way it goes (x z, unit)
+    float left, right; // metres of road to each side
+} dcm_see_step;
 
 #define DCM_STRIP_BLEND 1u      // blended (TR list)
 #define DCM_STRIP_ALPHA_TEST 2u // cut out (PT list)
