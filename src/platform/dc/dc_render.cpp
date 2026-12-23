@@ -5,6 +5,7 @@
 // Engine's first renderer.
 
 #include "dc_render.h"
+#include "dc_car.h"
 #include "dcm.h"
 #include "platform/perf_mark.h"
 
@@ -63,8 +64,8 @@ struct Set {
     uint8_t* seen;    // per group: how much of it is in view (SEEN..), a course's from the frame's first list to its last
     int8_t (*normal)[4]; // per vertex, for the strips coloured as they are drawn; null: none
     // a car's (dc_car_load), in place of v, colour and normal:
-    struct Point* point;
-    struct Corner* corner; // per vertex of the strips
+    dc_point* point;
+    dc_corner* corner; // per vertex of the strips
     struct Block* block;
     uint16_t* block_of; // per strip
 };
@@ -72,14 +73,8 @@ struct Set {
 // A car's points: its strips share many, and its reflections are drawn over its paint. A block is a run of a list's strips
 // of one kind, mode and material with the points they use, each worked out once a pass, then the strips sent from those:
 // no more points than the cache holds as worked out (Cv).
-struct Point {
-    uint16_t p[3];  // as Pv's
-    uint8_t c[4];   // DCM_PRELIT, DCM_SHADE: its colour (b g r a); else its normal in 1/127, and alpha
-};
-struct Corner {
-    int16_t uv[2];  // as Pv's; DCM_REFLECT: [0] how much it mirrors, 0..255
-    uint16_t point; // of its block; LAST: its strip ends here
-};
+using Point = dc_point;
+using Corner = dc_corner;
 struct Block {
     uint32_t first;
     uint16_t n, mat;
@@ -181,12 +176,7 @@ extern "C" int dc_render_init(void) {
 namespace {
 bool read_all(FILE* f, void* p, size_t n) { return !n || std::fread(p, 1, n, f) == n; }
 
-struct Cv { // the camera's x and y times the focal length, and its depth
-    float x, y, z, u, v;
-    uint32_t argb;
-    uint32_t oc; // outcodes: 1 left, 2 right, 4 top, 8 bottom, 16 near, 32 past the guard band
-    uint32_t pad; // (a cache line)
-};
+using Cv = dc_cv; // (not yet on the screen: the camera's x and y times the focal length, and its depth)
 
 Cv* g_points; // the block being drawn, worked out: room for the largest
 unsigned g_points_room;
@@ -239,7 +229,7 @@ bool make_blocks(Set& d) {
                         Point p{{v.p[0], v.p[1], v.p[2]}, {uint8_t(argb), uint8_t(argb >> 8), uint8_t(argb >> 16), uint8_t(argb >> 24)}};
                         if (!plain)
                             for (int k = 0; k < 3; ++k) p.c[k] = uint8_t(d.normal[i][k]);
-                        corners[i] = {{v.uv[0], v.uv[1]}, uint16_t(v.colour & LAST)};
+                        corners[i] = {{v.uv[0], v.uv[1]}, uint16_t(v.colour & LAST ? 1 : 0)};
                         if (s.mode == DCM_REFLECT) { // (its colour is a grey)
                             corners[i].uv[0] = int16_t(((argb & 255) * (argb >> 24) + 127) / 255), corners[i].uv[1] = 0;
                             p.c[3] = 255;
@@ -253,7 +243,7 @@ bool make_blocks(Set& d) {
                                 e = uint16_t(points.size() - b.first);
                                 points.push_back(p);
                             } else if (std::memcmp(&points[b.first + e], &p, sizeof p) != 0) continue;
-                            corners[i].point |= e;
+                            corners[i].point |= uint16_t(e * sizeof(Cv));
                             break;
                         }
                         if (points.size() - b.first >= SLOTS - 1) return false; // (a strip of a thousand points: no car has)
@@ -487,8 +477,8 @@ void send_run_packed(const Pv* v, unsigned n, const uint32_t* colour, float uvs,
 
 Cv lerp(const Cv& a, const Cv& b) {
     const float t = (kNear - a.z) / (b.z - a.z);
-    return {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, kNear, a.u + (b.u - a.u) * t, a.v + (b.v - a.v) * t,
-            t < 0.5f ? a.argb : b.argb, 0, 0};
+    return {0, a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, kNear, a.u + (b.u - a.u) * t, a.v + (b.v - a.v) * t,
+            t < 0.5f ? a.argb : b.argb, 0};
 }
 
 // A triangle clipped against the near plane, as a 3 or 4 vertex strip.
@@ -643,6 +633,9 @@ struct Paint {
     bool specular;
     float base[3], kd[4][3], ks[4][3];
     float dir[4][3], half[4][3]; // the Look's, for normals in 1/127
+    void (*quick)(const Point*, Cv*, unsigned, const dc_car_lamp*); // dc_car.cpp's loop for it, null: light_points
+    dc_car_lamp lamp;
+    shz_vec4_t colour[3]; // the matrix unit's rows for that
 };
 
 void mix(Paint& o, const dcm_material& mt, const Look& k) {
@@ -657,6 +650,17 @@ void mix(Paint& o, const dcm_material& mt, const Look& k) {
             o.dir[i][j] = k.dir[i][j] * (1.0f / 127), o.half[i][j] = k.half[i][j] * (1.0f / 127);
         }
     }
+    o.quick = nullptr;
+    if (o.lights != 1 || (o.specular && o.shine != 8 && o.shine != 16)) return;
+    bool sat = false;
+    const float shine = !o.specular ? 0 : o.shine == 8 ? 1.0f / 256 : 1.0f / 65536; // (the loops leave out the halves)
+    for (int j = 0; j < 3; ++j) {
+        if (o.base[j] < 0 || o.kd[0][j] < 0 || (o.specular && o.ks[0][j] < 0)) return;
+        sat |= o.base[j] + o.kd[0][j] * 1.02f >= 255;
+        o.colour[j] = shz_vec4_init(o.kd[0][j] * 0.5f, o.specular ? o.ks[0][j] * shine : 0, 0, o.base[j]);
+        o.lamp.dir[j] = o.dir[0][j], o.lamp.half[j] = o.half[0][j];
+    }
+    o.quick = !o.specular ? (sat ? dc_car_light_sat : dc_car_light) : o.shine == 8 ? dc_car_light_8 : dc_car_light_16;
 }
 
 inline float dot(const float* a, float x, float y, float z) { return shz_dot6f(a[0], a[1], a[2], x, y, z); }
@@ -837,23 +841,11 @@ void draw_set(const dc_course* c, const Set& d, const float m[12], int list, boo
 
 // ---- a car: its points worked out a block at a time ----------------------------------------------------------------------
 
-// Where the points are: on the screen (the matrix unit with screen_matrix), the fog's alpha as `oc`; or with `cut`, some may
-// be behind the near plane, the camera's (load_matrix) and their outcodes.
-void place_points(const Point* v, unsigned n, Cv* o, bool cut, bool fogged) {
-    const float ds = depth_scale;
-    if (cut) {
-        for (const Point* const end = v + n; v != end; ++v, ++o) {
-            const shz_vec3_t p = shz_xmtrx_transform_point3(shz_vec3_init(float(v->p[0]), float(v->p[1]), float(v->p[2])));
-            o->x = p.x, o->y = p.y, o->z = p.z, o->oc = outcode(p);
-        }
-        return;
-    }
+// Where the points are for a car across the near plane: the camera's (load_matrix), and their outcodes.
+void place_cut(const Point* v, unsigned n, Cv* o) {
     for (const Point* const end = v + n; v != end; ++v, ++o) {
-        __builtin_prefetch(v + 6);
-        const shz_vec4_t p = shz_xmtrx_transform_vec4(shz_vec4_init(float(v->p[0]), float(v->p[1]), float(v->p[2]), 1));
-        const float iz = shz_invf_fsrra(p.w);
-        o->x = p.y * iz, o->y = p.z * iz, o->z = iz * ds, o->oc = 0;
-        if (fogged && p.x > 0) o->oc = uint32_t(int(p.x * iz)) << 24;
+        const shz_vec3_t p = shz_xmtrx_transform_point3(shz_vec3_init(float(v->p[0]), float(v->p[1]), float(v->p[2])));
+        o->x = p.x, o->y = p.y, o->z = p.z, o->oc = outcode(p);
     }
 }
 
@@ -936,6 +928,30 @@ void mirror_points(const Point* v, unsigned n, Cv* o, const Grid& gr, const dcm_
     }
 }
 
+// The same for a grey reflection no brighter than its map, as nearly all are (dc_car.cpp).
+bool mirror_quick(const Point* v, unsigned n, Cv* o, const Grid& gr, const dcm_material& mt, const Look& k) {
+    for (int j = 0; j < 3; ++j)
+        if (mt.c0[j] != mt.c0[0] || mt.c1[j] != mt.c1[0]) return false;
+    if (mt.c0[0] > 1 || mt.c1[0] < 0 || mt.c1[0] > mt.c0[0]) return false;
+    const shz_vec4_t none = shz_vec4_init(0, 0, 0, 0);
+    const float from[3] = {gr.origin[0] - k.eye[0], gr.origin[1] - k.eye[1], gr.origin[2] - k.eye[2]}, s = gr.step, to_unit = 1 / (127 * s);
+    const auto row = [&](const float* a) { return shz_vec4_init(a[0] * s, a[1] * s, a[2] * s, dot3(a, from)); };
+    const shz_vec4_t x = row(k.x), y = row(k.y), z = row(k.z);
+    shz_xmtrx_load_rows_4x4(&x, &y, &z, &none);
+    // (mirror_points' squeeze with t = 1 + e2: 1 - s2 = a0 + a1 t, c2 = t / 2)
+    constexpr float t0 = 1.0002f, a1 = 0.405f;
+    const dc_car_glass glass = {-2 * to_unit * to_unit, 127.5f * mt.c1[0] * to_unit, 255 * mt.c0[0], a1, 0.595f - a1 * t0, t0};
+    dc_car_mirror(v, o, n, &glass);
+    const auto map = [&](int j, float by, float more) {
+        const float g = 0.9f * 1.41421356f * by, y1 = (0.966f * W.y[j] - 0.259f * W.z[j]) * g, z1 = (0.259f * W.y[j] + 0.966f * W.z[j]) * by;
+        return shz_vec4_init(W.x[j] * g, y1, z1 * 0.81f, z1 * 0.19f + more);
+    };
+    const shz_vec4_t u = map(0, 0.5f * DCM_ENV_SCALE, 0), w = map(1, 1, 1.001f), q = map(2, 0.5f * DCM_ENV_SCALE, 0);
+    shz_xmtrx_load_rows_4x4(&u, &w, &q, &none);
+    dc_car_mirror_map(o, n);
+    return true;
+}
+
 // What the strips of a block are sent with.
 struct Send {
     float uvs;      // DCM_REFLECT: 0, the points' own
@@ -957,23 +973,35 @@ inline void finish(const Corner& q, const Cv& p, const Send& s, float& u, float&
 
 // `n` corners, strips one after another, from the block's points.
 void send_corners(const Corner* q, unsigned n, const Send& s) {
+    st->verts += n;
+#ifdef __sh__
+    if (s.uvs == 0 ? s.share <= 1 : !s.tint) {
+        if (s.uvs == 0) {
+            const dc_sending_mirror k = {uint32_t(s.share * 16777216.0f), g_points};
+            pvr_dr_addr = dc_car_send_mirror(pvr_dr_addr, q, n, &k);
+        } else {
+            const dc_sending k = {s.uvs, g_points};
+            pvr_dr_addr = dc_car_send(pvr_dr_addr, q, n, &k);
+        }
+        return;
+    }
+#endif
     const Cv* const points = g_points;
     const Corner* const end = q + n;
-    st->verts += n;
     if (s.uvs == 0) {
         const float share = s.share;
         const bool over = share > 1;
         for (; q != end; ++q) {
-            const Cv& p = points[q->point & (LAST - 1)];
+            const Cv& p = points[q->point / sizeof(Cv)];
             const float a = float(q->uv[0]) * share;
-            put(q->point & LAST ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX, p.x, p.y, p.z, p.u, p.v, p.argb | (over ? byte(a) : uint32_t(int(a))) << 24, 0);
+            put(q->point & 1 ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX, p.x, p.y, p.z, p.u, p.v, p.argb | (over ? byte(a) : uint32_t(int(a))) << 24, 0);
         }
     } else {
         const float uvs = s.uvs;
         const uint32_t tint = s.tint;
         for (; q != end; ++q) {
-            const Cv& p = points[q->point & (LAST - 1)];
-            put(q->point & LAST ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX, p.x, p.y, p.z, float(q->uv[0]) * uvs, float(q->uv[1]) * uvs,
+            const Cv& p = points[q->point / sizeof(Cv)];
+            put(q->point & 1 ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX, p.x, p.y, p.z, float(q->uv[0]) * uvs, float(q->uv[1]) * uvs,
                 tint ? tinted(p.argb, tint) : p.argb, p.oc);
         }
     }
@@ -984,10 +1012,10 @@ void send_cut(const Corner* q, unsigned n, const Send& s, bool fogged) {
     static std::vector<Cv> buf;
     buf.clear();
     for (; n; --n, ++q) {
-        Cv o = g_points[q->point & (LAST - 1)];
+        Cv o = g_points[q->point / sizeof(Cv)];
         finish(*q, o, s, o.u, o.v, o.argb);
         buf.push_back(o);
-        if (q->point & LAST) send_strip(buf.data(), int(buf.size()), fogged), buf.clear();
+        if (q->point & 1) send_strip(buf.data(), int(buf.size()), fogged), buf.clear();
     }
 }
 
@@ -1007,6 +1035,9 @@ void draw_points(const dc_course* c, const Set& d, const float m[12], int list, 
         const Grid& gr = d.grid[gi];
         const bool fogged = seen & FOGGED, cut = seen & CUT;
         cut ? load_matrix(m, &gr) : screen_matrix(m, gr);
+        shz_mat4x4_t placing; // (kept: the light and the reflections go through the matrix unit too)
+        shz_xmtrx_store_4x4(&placing);
+        bool placed = true;
         const Corner* q = d.corner + g.first_vert;
         const dcm_strip* const sp = d.s + g.first_strip;
         const uint16_t* const of = d.block_of + g.first_strip;
@@ -1025,12 +1056,23 @@ void draw_points(const dc_course* c, const Set& d, const float m[12], int list, 
                 const Point* const v = d.point + b.first;
                 Cv* const o = g_points;
                 st->points += b.n;
-                place_points(v, b.n, o, cut, fogged);
+                if (!placed) shz_xmtrx_load_4x4(&placing);
+                placed = b.mode != DCM_LIT && b.mode != DCM_REFLECT;
+                cut ? place_cut(v, b.n, o) : (fogged ? dc_car_place_fogged : dc_car_place)(v, o, b.n, &depth_scale);
                 if (!plain && paint.mt != &c->mat[b.mat]) mix(paint, c->mat[b.mat], look);
                 switch (b.mode) {
-                case DCM_LIT: light_points(v, b.n, o, paint); break;
+                case DCM_LIT:
+                    if (!paint.quick) {
+                        light_points(v, b.n, o, paint);
+                        break;
+                    }
+                    shz_xmtrx_load_rows_3x4(&paint.colour[0], &paint.colour[1], &paint.colour[2]);
+                    paint.quick(v, o, b.n, &paint.lamp);
+                    break;
                 case DCM_SHEEN: sheen_points(v, b.n, o, gr, paint, look); break;
-                case DCM_REFLECT: mirror_points(v, b.n, o, gr, *paint.mt, look); break;
+                case DCM_REFLECT:
+                    if (!mirror_quick(v, b.n, o, gr, *paint.mt, look)) mirror_points(v, b.n, o, gr, *paint.mt, look);
+                    break;
                 case DCM_SHADE:
                     for (unsigned i = 0; i < b.n; ++i) o[i].argb = pack(byte(float(v[i].c[3]) * look.shade[3]), look.shade[0], look.shade[1], look.shade[2]);
                     break;
