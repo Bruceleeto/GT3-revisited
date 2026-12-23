@@ -1,4 +1,5 @@
 #include "race/hud.h"
+#include "platform/perf_mark.h"
 
 #include "base/log.h"
 #include "formats/gs_memory.h"
@@ -114,9 +115,15 @@ std::string Hud::format_time(double s) {
     long long ms = std::llround(s * 1000.0);
     if (ms == 359999999) return std::string(kHudNoTimeText);
     ms = std::min<long long>(ms, 59999999);
-    char buf[32];
-    std::snprintf(buf, sizeof(buf), "%lld'%02lld.%03lld", ms / 60000, (ms / 1000) % 60, ms % 1000);
-    return buf;
+    // (by hand, in 32 bits: a few of these a frame, and printf's 64-bit divisions are slow on the Dreamcast)
+    const u32 t = u32(ms), minutes = t / 60000, sec = t / 1000 % 60, milli = t % 1000;
+    char buf[12];
+    char* p = buf;
+    if (minutes >= 100) *p++ = char('0' + minutes / 100);
+    if (minutes >= 10) *p++ = char('0' + minutes / 10 % 10);
+    for (u32 c : {minutes % 10 + '0', u32('\''), sec / 10 + '0', sec % 10 + '0', u32('.'), milli / 100 + '0', milli / 10 % 10 + '0', milli % 10 + '0'})
+        *p++ = char(c);
+    return std::string(buf, p);
 }
 
 std::string Hud::speed_text(float kmh, bool imperial) {
@@ -366,19 +373,28 @@ void Hud::draw_meter_needle(SDL_Renderer* r, const Meter& m, float value) {
         int n = int(m.scale / m.step);
         int red = m.red_from > 0 ? int(m.red_from / m.step) : n + 1;
         float slot = (m.a1 - m.a0) / float(std::max(n, 1));
-        for (int i = 0; i < n; ++i) {
-            float s0 = m.a0 + 90.0f + slot * (float(i) + 0.075f), s1 = s0 + slot * 0.85f;
-            SDL_FColor c = i >= red ? fcol(kRed) : SDL_FColor{0.81f, 1.0f, 1.0f, 0.9f};
-            constexpr int kSteps = 4;
-            SDL_Vertex v[kSteps * 6];
-            int k = 0;
-            for (int j = 0; j < kSteps; ++j) {
-                float da = s0 + (s1 - s0) * float(j) / kSteps, db = s0 + (s1 - s0) * float(j + 1) / kSteps;
-                SDL_FPoint p0 = at(da, 0.95f), p1 = at(da, 0.98f), p2 = at(db, 0.95f), p3 = at(db, 0.98f);
-                for (SDL_FPoint p : {p0, p1, p2, p1, p3, p2}) v[k].position = p, v[k].color = c, ++k;
+        Band& band = bands_[size_t(std::clamp(m.needle, 0, int(bands_.size()) - 1))];
+        const std::array<float, 10> key{ux(px), uy(py), ux(px + rx), uy(py + ry), m.a0, m.a1, m.scale, m.step, float(red), 1};
+        if (band.key != key) {
+            band.key = key;
+            band.v.clear();
+#ifdef _arch_dreamcast
+            const int steps = slot > 12 ? 2 : 1; // (a chord is 0.2 pixels off the arc at most)
+#else
+            const int steps = 4;
+#endif
+            band.v.reserve(size_t(n * steps * 6));
+            for (int i = 0; i < n; ++i) {
+                float s0 = m.a0 + 90.0f + slot * (float(i) + 0.075f), s1 = s0 + slot * 0.85f;
+                SDL_FColor c = i >= red ? fcol(kRed) : SDL_FColor{0.81f, 1.0f, 1.0f, 0.9f};
+                for (int k = 0; k < steps; ++k) {
+                    float da = s0 + (s1 - s0) * float(k) / float(steps), db = s0 + (s1 - s0) * float(k + 1) / float(steps);
+                    SDL_FPoint p0 = at(da, 0.95f), p1 = at(da, 0.98f), p2 = at(db, 0.95f), p3 = at(db, 0.98f);
+                    for (SDL_FPoint p : {p0, p1, p2, p1, p3, p2}) band.v.push_back({p, c, {}});
+                }
             }
-            SDL_RenderGeometry(r, nullptr, v, k, nullptr, 0);
         }
+        SDL_RenderGeometry(r, nullptr, band.v.data(), int(band.v.size()), nullptr, 0);
     }
     // Needle (presentation §D1): a tapered quad from n0 to n1 of the radius (base 0.04, tip 0.02
     // of its length), untextured RGB (0xC0, 0, 0), 8 passes at 1/8 each, swept over the last
@@ -390,19 +406,19 @@ void Hud::draw_meter_needle(SDL_Renderer* r, const Meter& m, float value) {
     SDL_BlendMode prev_blend = SDL_BLENDMODE_NONE;
     SDL_GetRenderDrawBlendMode(r, &prev_blend);
     SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
+    SDL_Vertex v[8 * 6];
+    int k = 0;
     for (const NeedlePass& ps : passes) {
-        const float a = ps.angle * kPi / 180.0f;
+        const float a = ps.angle * kPi / 180.0f, ca = std::cos(a), sa = std::sin(a);
         auto np = [&](float along, float across) {
             float lx = (m.n0 + along * len), ly = across * len;
-            float wx = lx * std::cos(a) - ly * std::sin(a), wy = lx * std::sin(a) + ly * std::cos(a);
+            float wx = lx * ca - ly * sa, wy = lx * sa + ly * ca;
             return SDL_FPoint{ux(px + ps.dx + wx * rx), uy(py + ps.dy + wy * ry)};
         };
-        SDL_Vertex v[6];
         SDL_FPoint q[4] = {np(0, 0.02f), np(1, 0.01f), np(0, -0.02f), np(1, -0.01f)};
-        int idx[6] = {0, 1, 2, 1, 3, 2};
-        for (int i = 0; i < 6; ++i) v[i].position = q[idx[i]], v[i].color = {192.0f / 255.0f, 0.0f, 0.0f, 0.125f};
-        SDL_RenderGeometry(r, nullptr, v, 6, nullptr, 0);
+        for (int i : {0, 1, 2, 1, 3, 2}) v[k++] = {q[i], {192.0f / 255.0f, 0.0f, 0.0f, 0.125f}, {}};
     }
+    SDL_RenderGeometry(r, nullptr, v, k, nullptr, 0);
     SDL_SetRenderDrawBlendMode(r, prev_blend);
 }
 
@@ -523,6 +539,7 @@ void Hud::draw_replay_pause(SDL_Renderer* r, int selected, const SDL_FRect* view
 
 // The in-car (view 0) or outside (view 1) meter cluster (presentation §D1-§D3).
 void Hud::draw_meters(SDL_Renderer* r, const HudData& d) {
+    PERF_MARK(PM_DIALS);
     char name[16];
     char buf[64];
     int scale = tach_scale(d.rev_limit_rpm);
@@ -605,9 +622,9 @@ void Hud::draw_meters(SDL_Renderer* r, const HudData& d) {
         // Odometers: total distance "%06d" (km / miles) and this race's trip "%04d" in tenths.
         const SDL_Color cyan{98, 192, 192, 255};
         double unit_m = d.imperial ? 1609.344 : 1000.0;
-        std::snprintf(buf, sizeof(buf), "%06d", int(std::fmod(std::max(0.0, d.odometer_km * 1000.0 / unit_m), 1e6)));
+        std::snprintf(buf, sizeof(buf), "%06d", int(std::max(0.0, d.odometer_km * 1000.0 / unit_m)) % 1000000);
         std::string odo = buf;
-        std::snprintf(buf, sizeof(buf), "%04d", int(std::fmod(std::max(0.0, d.trip_m / unit_m * 10.0), 1e4)));
+        std::snprintf(buf, sizeof(buf), "%04d", int(std::max(0.0, d.trip_m / unit_m * 10.0)) % 10000);
         std::string trip = buf;
         // In-car rows centred, the outside view's right-aligned (pushed) at their x.
         if (d.onboard) {

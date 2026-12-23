@@ -15,7 +15,8 @@ enum PerfMark {
     PM_CHASSIS,   // the road under the wheels, the bodies (tick_after_collision)
     PM_SCENE,     // the screen's drawing but the below
     PM_VIEW,      // the race's cars and lights gathered for the renderer
-    PM_HUD,
+    PM_HUD,       // but the below
+    PM_DIALS,     // its meters, lamps and gear
     PM_WAIT,      // for the PVR to be done with the last frame
     PM_LISTS,     // the frame's lists but the below
     PM_SKY,       // the sky and the far scenery

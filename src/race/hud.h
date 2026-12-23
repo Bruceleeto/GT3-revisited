@@ -265,6 +265,12 @@ private:
         float step;         // band segment size (0 = no band)
         int needle = 0;     // needle_prev_ slot (the original's meter object)
     };
+    // A meter's band as last drawn: it stays the same from one frame to the next.
+    struct Band {
+        std::array<float, 10> key{};
+        std::vector<SDL_Vertex> v;
+    };
+    std::array<Band, 4> bands_;
     void draw_meter_face(SDL_Renderer* r, const Meter& m);
     void draw_meter_needle(SDL_Renderer* r, const Meter& m, float value);
     void draw_meters(SDL_Renderer* r, const HudData& d);

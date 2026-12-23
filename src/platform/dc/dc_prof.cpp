@@ -46,7 +46,8 @@ const char* name_of(int section) {
     case PM_CHASSIS: return "physics: road, chassis";
     case PM_SCENE: return "scene, 2D";
     case PM_VIEW: return "race view";
-    case PM_HUD: return "hud";
+    case PM_HUD: return "hud, the rest";
+    case PM_DIALS: return "hud: dials";
     case PM_WAIT: return "gpu wait";
     case PM_LISTS: return "lists, the rest";
     case PM_SKY: return "draw sky, far";
