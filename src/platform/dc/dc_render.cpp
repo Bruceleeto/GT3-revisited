@@ -33,6 +33,14 @@ constexpr float kFar = 4000.0f; // metres: scenery groups wholly beyond are skip
 
 enum { OP, PT, TR, ADD, SUM, KINDS }; // how a strip is drawn (ADD: + its colour x alpha; SUM: + its colour)
 
+// Cars have some textures in common (the brakes'): each is in VRAM once, by its .dt's hash.
+struct Shared {
+    pvr_ptr_t vram;
+    uint64_t hash;
+    unsigned users;
+};
+std::vector<Shared> g_shared;
+
 struct Tex {
     pvr_ptr_t vram; // null: not in VRAM, its tint stands in
     uint32_t tint;
@@ -267,12 +275,27 @@ bool make_blocks(Set& d) {
     }
     return blocks.size() < 65536 && keep(d.point, points) && keep(d.corner, corners) && keep(d.block, blocks) && keep(d.block_of, of);
 }
+
+void release(pvr_ptr_t vram) {
+    const auto s = std::find_if(g_shared.begin(), g_shared.end(), [&](const Shared& k) { return k.vram == vram; });
+    if (s != g_shared.end()) {
+        if (--s->users) return;
+        g_shared.erase(s);
+    }
+    pvr_mem_free(vram);
+}
+
+uint64_t hash_of(const uint8_t* p, size_t n) { // FNV-1a, a word at a time
+    uint32_t a = 2166136261u, b = 84696351u, w;
+    for (; n >= 4; p += 4, n -= 4) std::memcpy(&w, p, 4), a = (a ^ w) * 16777619u, b = (b + w) * 16777619u ^ b >> 15;
+    return uint64_t(a) << 32 | b;
+}
 } // namespace
 
 extern "C" void dc_course_free(dc_course* c) {
     if (!c) return;
     for (int i = 0; i < c->ntex; ++i)
-        if (c->tex[i].vram) pvr_mem_free(c->tex[i].vram);
+        if (c->tex[i].vram) release(c->tex[i].vram);
     std::free(c->tex), std::free(c->probe), std::free(c->mat), std::free(c->vis);
     for (Set& s : c->set)
         free_verts(s), std::free(s.g), std::free(s.s), std::free(s.grid), std::free(s.colour), std::free(s.lists), std::free(s.seen), std::free(s.normal),
@@ -313,11 +336,18 @@ static dc_course* load(const char* path, bool car) {
         x.kb = uint16_t(bytes >> 10);
         // (some VRAM kept back for the frame's vertices)
         if (head >= t.size) continue;
-        if (pvr_mem_available() <= bytes + 512 * 1024 || !(x.vram = pvr_mem_malloc(bytes))) {
-            ++left_out, left_bytes += bytes;
-            continue;
+        const uint64_t hash = car ? hash_of(dt, t.size) : 0;
+        const auto there = std::find_if(g_shared.begin(), g_shared.end(), [&](const Shared& s) { return car && s.hash == hash; });
+        if (there != g_shared.end()) {
+            x.vram = there->vram, ++there->users;
+        } else {
+            if (pvr_mem_available() <= bytes + 512 * 1024 || !(x.vram = pvr_mem_malloc(bytes))) {
+                ++left_out, left_bytes += bytes;
+                continue;
+            }
+            pvr_txr_load(dt + head, x.vram, bytes);
+            if (car) g_shared.push_back({x.vram, hash, 1});
         }
-        pvr_txr_load(dt + head, x.vram, bytes);
         // the size and format from the .dt (its fDtSetTAParameters); a codebook under 256 entries starts the texture early
         uintptr_t addr = uintptr_t(x.vram);
         if (vq) addr = addr - 2048 + (size_t(dt[10]) + 1) * 8;

@@ -111,7 +111,11 @@ int add_texture(Out& out, const scene::Texture& t, int format, u32 cut = 128, co
     d.tint = u32(sum[3] / n) << 24 | u32(sum[0] / n) << 16 | u32(sum[1] / n) << 8 | u32(sum[2] / n);
     const bool mips = d.w == d.h; // (the PVR's mipmaps are square)
     // AUTO goes by the full size: alphas of 0 and 1 alone get one bit, and a blended net is gone from its mipmaps.
-    const std::string options = std::string(mips && (format == kBlended || format == kNet) ? "ARGB4444" : "AUTO") + (mips ? " -c -m" : " -c");
+    // A small one's codebook has no more entries than it has 2 x 2 blocks (nothing is lost).
+    u32 blocks = u32(d.w) * d.h / 4;
+    for (u32 w = mips ? d.w / 2u : 0; w; w /= 2) blocks += std::max(1u, w * w / 4);
+    const std::string options = std::string(mips && (format == kBlended || format == kNet) ? "ARGB4444" : "AUTO") + " -c" +
+                                (blocks < 256 ? " " + std::to_string((blocks + 3) & ~3u) : "") + (mips ? " -m" : "");
     // A cut-out's smaller levels, cut after the averaging and with the unseen texels' colours in it, as the PC's: a fine
     // net goes solid far off and a tree takes its background's green.
     std::vector<std::vector<u32>> levels;
