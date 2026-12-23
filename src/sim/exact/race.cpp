@@ -363,7 +363,7 @@ void ExactRace::collide(size_t first) {
             report(r.other, 1, r.vertex, s);
             // The impulse on the struck body is -|j| along its edge's outward normal (pair_impulse: j n with j < 0 for a
             // vertex moving in), the striking body's the opposite.
-            car_contacts_.push_back({r.body, r.other, float(r.x), float(r.y), float(-r.j * r.nx), float(-r.j * r.ny)});
+            car_contacts_.push_back({r.body, r.other, r.x, r.y, -r.j * r.nx, -r.j * r.ny});
             break;
         }
         }

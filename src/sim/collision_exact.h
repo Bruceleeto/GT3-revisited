@@ -149,10 +149,10 @@ struct Response {
     int other = -1;       // Car: the body whose vertex struck it
     int feature = 0;      // Point: the point; Corner: the edge; Car: the struck edge
     int vertex = 0;       // Car: the striking vertex
-    double x = 0, y = 0;  // the contact point (plane)
-    double nx = 0, ny = 0; // the normal (plane): Point: the wall's, into the track; Corner, Car: the struck edge's, outward
-    double j = 0;         // |j|
-    double t = 0;         // the sweep fraction
+    float x = 0, y = 0;  // the contact point (plane)
+    float nx = 0, ny = 0; // the normal (plane): Point: the wall's, into the track; Corner, Car: the struck edge's, outward
+    float j = 0;         // |j|
+    float t = 0;         // the sweep fraction
     F mag;                // |j| as the program has it (the hit's report to the race, 0x1DFEB8)
 };
 using Trace = std::vector<Response>;

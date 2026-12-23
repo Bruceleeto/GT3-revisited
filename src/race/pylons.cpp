@@ -240,7 +240,7 @@ namespace {
 // The wall edges within `reach` of `c` in x / z and in the height band [-5 m, +8 m] around it (bridges); an edge starting
 // at a kWallSensor point has no wall.
 struct WallEdge {
-    double ax, az, bx, bz;
+    float ax, az, bx, bz;
 };
 void wall_edges(std::span<const track::WallLine> walls, const Vec3& c, float reach, std::vector<WallEdge>& out) {
     for (const track::WallLine& line : walls) {
@@ -268,26 +268,26 @@ void Pylons::wall_contact(Body& b, const Type& t, const Vec3& old_pos, std::span
     std::vector<WallEdge> segs;
     wall_edges(walls, mid, reach, segs);
     for (const WallEdge& sg : segs) {
-        float sx = float(sg.bx - sg.ax), sz = float(sg.bz - sg.az);
+        float sx = sg.bx - sg.ax, sz = sg.bz - sg.az;
         float len2 = sx * sx + sz * sz;
         if (len2 < 1e-8f) continue;
         float len = std::sqrt(len2);
         Vec3 n{sz / len, 0, -sx / len}; // the drivable side (the track lies left of each edge)
-        auto side = [&](const Vec3& p) { return sx * (p.z - float(sg.az)) - sz * (p.x - float(sg.ax)); }; // > 0: behind
-        float dx = b.pos.x - float(sg.ax), dz = b.pos.z - float(sg.az);
+        auto side = [&](const Vec3& p) { return sx * (p.z - sg.az) - sz * (p.x - sg.ax); }; // > 0: behind
+        float dx = b.pos.x - sg.ax, dz = b.pos.z - sg.az;
         float u = (dx * sx + dz * sz) / len2;
         float c_new = side(b.pos), c_old = side(old_pos);
         bool moved = false;
         if (u > 0 && u < 1 && std::fabs(c_new) / len < t.radius) {
             // Overlapping: the centre goes to the radius on the drivable side.
-            float fx = float(sg.ax) + u * sx, fz = float(sg.az) + u * sz;
+            float fx = sg.ax + u * sx, fz = sg.az + u * sz;
             b.pos.x = fx + t.radius * n.x, b.pos.z = fz + t.radius * n.z;
             moved = true;
         } else if (c_new >= 0 && c_old <= 0 && c_new - c_old > 1e-9f) {
             // Crossed this frame within the edge: back along the motion onto the wall line.
             float f = c_new / (c_new - c_old);
             Vec3 p = b.pos + (old_pos - b.pos) * f;
-            float pu = ((p.x - float(sg.ax)) * sx + (p.z - float(sg.az)) * sz) / len2;
+            float pu = ((p.x - sg.ax) * sx + (p.z - sg.az) * sz) / len2;
             if (pu >= 0 && pu <= 1) b.pos = p, moved = true;
         }
         if (!moved) continue;

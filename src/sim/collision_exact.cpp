@@ -829,8 +829,8 @@ void point_response(Body& b, Trace* trace) {
     b.w = b.w + (((e.sx * jly) - (e.sy * jlx)) * b.ii);
     if (trace) {
         const Point& q = b.p[size_t(b.wk)];
-        trace->push_back({Response::Point, b.car, -1, b.wk, 0, q.sx.value(), q.sy.value(), nx.value(), ny.value(),
-                          neg_if_negative(j).value(), b.ts.value(), neg_if_negative(j)});
+        trace->push_back({Response::Point, b.car, -1, b.wk, 0, q.sx.host(), q.sy.host(), nx.host(), ny.host(),
+                          neg_if_negative(j).host(), b.ts.host(), neg_if_negative(j)});
     }
 }
 
@@ -858,8 +858,8 @@ void corner_response(Body& b, Trace* trace) {
     b.w = b.w + (tq * b.ii);
     vertical(b, fz);
     if (trace)
-        trace->push_back({Response::Corner, b.car, -1, b.we, 0, W[e.wall].x.value(), -W[e.wall].z.value(), nx.value(), ny.value(),
-                          neg_if_negative(j).value(), b.ts.value(), neg_if_negative(j)});
+        trace->push_back({Response::Corner, b.car, -1, b.we, 0, W[e.wall].x.host(), -W[e.wall].z.host(), nx.host(), ny.host(),
+                          neg_if_negative(j).host(), b.ts.host(), neg_if_negative(j)});
 }
 
 // 0x1FC5C0 (+ 0x1FC840 impulse, 0x1FCB20 touch-up): B's vertex on A's edge: the impulse, the touch-up, A's and B's
@@ -891,9 +891,9 @@ void pair_response(std::vector<Body>& bd, int ia, Trace* trace) {
     B.w = B.w - (((bp.lx * jby) - (bp.ly * jbx)) * B.ii);
     if (trace) {
         const Edge& e = A.e[size_t(A.hit_edge)];
-        const double c = ca.value(), s = sa.value(), px = A.cpx.value(), py = A.cpy.value(), nx = e.nx.value(), ny = e.ny.value();
-        trace->push_back({Response::Car, A.car, B.car, A.hit_edge, A.vertex, A.sx.value() + c * px - s * py, A.sy.value() + s * px + c * py,
-                          c * nx - s * ny, s * nx + c * ny, neg_if_negative(j).value(), A.ts.value(), neg_if_negative(j)});
+        const float c = ca.host(), s = sa.host(), px = A.cpx.host(), py = A.cpy.host(), nx = e.nx.host(), ny = e.ny.host();
+        trace->push_back({Response::Car, A.car, B.car, A.hit_edge, A.vertex, A.sx.host() + c * px - s * py, A.sy.host() + s * px + c * py,
+                          c * nx - s * ny, s * nx + c * ny, neg_if_negative(j).host(), A.ts.host(), neg_if_negative(j)});
     }
 }
 

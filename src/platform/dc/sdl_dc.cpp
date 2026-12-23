@@ -1211,7 +1211,7 @@ bool SDL_RenderTextureRotated(SDL_Renderer*, SDL_Texture* texture, const SDL_FRe
         return true;
     }
     const float cx = center ? center->x : d.w * 0.5f, cy = center ? center->y : d.h * 0.5f;
-    const float a = float(angle * 3.14159265358979 / 180.0), ca = std::cos(a), sa = std::sin(a);
+    const float a = float(angle) * 0.0174532925f, ca = std::cos(a), sa = std::sin(a);
     const bool fx = flip & SDL_FLIP_HORIZONTAL, fy = flip & SDL_FLIP_VERTICAL;
     // from the texture's pixels to the target's
     auto map = [&](float& x, float& y) {

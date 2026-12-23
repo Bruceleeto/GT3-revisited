@@ -14,26 +14,26 @@ float h(ex::F v) { return v.host(); }
 
 // Rotation matrix columns (car X -> lat, Y -> up, Z -> -fwd) to a quaternion (VehicleState::orientation).
 sim::Quat axes_quat(const sim::Vec3& lat, const sim::Vec3& up, const sim::Vec3& fwd) {
-    const double m00 = lat.x, m10 = lat.y, m20 = lat.z;
-    const double m01 = up.x, m11 = up.y, m21 = up.z;
-    const double m02 = -fwd.x, m12 = -fwd.y, m22 = -fwd.z;
-    const double tr = m00 + m11 + m22;
-    double w, x, y, z;
+    const float m00 = lat.x, m10 = lat.y, m20 = lat.z;
+    const float m01 = up.x, m11 = up.y, m21 = up.z;
+    const float m02 = -fwd.x, m12 = -fwd.y, m22 = -fwd.z;
+    const float tr = m00 + m11 + m22;
+    float w, x, y, z;
     if (tr > 0) {
-        double s = std::sqrt(tr + 1.0) * 2;
-        w = 0.25 * s, x = (m21 - m12) / s, y = (m02 - m20) / s, z = (m10 - m01) / s;
+        const float s = std::sqrt(tr + 1.0f) * 2, i = 1.0f / s;
+        w = 0.25f * s, x = (m21 - m12) * i, y = (m02 - m20) * i, z = (m10 - m01) * i;
     } else if (m00 > m11 && m00 > m22) {
-        double s = std::sqrt(1.0 + m00 - m11 - m22) * 2;
-        w = (m21 - m12) / s, x = 0.25 * s, y = (m01 + m10) / s, z = (m02 + m20) / s;
+        const float s = std::sqrt(1.0f + m00 - m11 - m22) * 2, i = 1.0f / s;
+        w = (m21 - m12) * i, x = 0.25f * s, y = (m01 + m10) * i, z = (m02 + m20) * i;
     } else if (m11 > m22) {
-        double s = std::sqrt(1.0 + m11 - m00 - m22) * 2;
-        w = (m02 - m20) / s, x = (m01 + m10) / s, y = 0.25 * s, z = (m12 + m21) / s;
+        const float s = std::sqrt(1.0f + m11 - m00 - m22) * 2, i = 1.0f / s;
+        w = (m02 - m20) * i, x = (m01 + m10) * i, y = 0.25f * s, z = (m12 + m21) * i;
     } else {
-        double s = std::sqrt(1.0 + m22 - m00 - m11) * 2;
-        w = (m10 - m01) / s, x = (m02 + m20) / s, y = (m12 + m21) / s, z = 0.25 * s;
+        const float s = std::sqrt(1.0f + m22 - m00 - m11) * 2, i = 1.0f / s;
+        w = (m10 - m01) * i, x = (m02 + m20) * i, y = (m12 + m21) * i, z = 0.25f * s;
     }
-    const double n = std::sqrt(w * w + x * x + y * y + z * z);
-    return {float(w / n), float(x / n), float(y / n), float(z / n)};
+    const float n = 1.0f / std::sqrt(w * w + x * x + y * y + z * z);
+    return {w * n, x * n, y * n, z * n};
 }
 
 // The CoG in the car frame: cog_height above the ground, (a - b) / 2 along the car (the nose at -Z).
