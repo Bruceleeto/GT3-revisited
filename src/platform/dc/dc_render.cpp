@@ -620,8 +620,7 @@ struct Look {
     const dc_lights* l;           // null: none
     float dir[4][3], half[4][3];  // the lights' directions, and half way to the eye's
     float lamp, reflection;
-    const Tex* map[2];            // what a car mirrors: the nearest maps, and how much of each
-    float map_share[2];
+    const Tex* map;               // what a car mirrors: the nearest map
     float shade[4];               // DCM_SHADE: 0..255 r g b, x the alpha
 };
 
@@ -944,51 +943,83 @@ float gain_of(const dcm_material& mt) {
     return g;
 }
 
-// Colour, and place on the map: GT3 reads its map with the angle from the eye squeezed (sin half of it x 0.9) and tilted 15
-// degrees up; the result's place on the map (dcm_probe). The alpha is the corners'.
-void mirror_points(const Point* v, unsigned n, Cv* o, const Grid& gr, const dcm_material& mt, const Look& k) {
-    const Mirror mirror(gr, k.eye);
-    const float full = 255.0f / gain_of(mt);
-    const float c0[3] = {mt.c0[0] * full, mt.c0[1] * full, mt.c0[2] * full}, c1[3] = {mt.c1[0] * full, mt.c1[1] * full, mt.c1[2] * full};
-    // (the camera's axes to the map's, the tilt folded in: only x and z are placed, y is the divisor)
-    float ax[3], ay[3], az[3];
-    for (int j = 0; j < 3; ++j) ax[j] = W.x[j], ay[j] = 0.966f * W.y[j] - 0.259f * W.z[j], az[j] = 0.259f * W.y[j] + 0.966f * W.z[j];
-    for (const Point* const end = v + n; v != end; ++v, ++o) {
-        float r[3];
-        const float vn = mirror(*v, r), in = 0.5f * (vn - std::fabs(vn));
-        o->argb = pack(0, pos(c0[0] + c1[0] * in), pos(c0[1] + c1[1] * in), pos(c0[2] + c1[2] * in));
-        const float e0 = dot(k.x, r[0], r[1], r[2]), e1 = dot(k.y, r[0], r[1], r[2]), e2 = dot(k.z, r[0], r[1], r[2]);
-        const float s2 = 0.405f * (1 - e2), c2 = 0.5f * (1 + e2) + 1e-4f, g = 0.9f * (1 - s2) * shz_inv_sqrtf((1 - s2) * c2);
-        const float ex = e0 * g, ey = e1 * g, ez = 1 - 2 * s2;
-        const float tx = ax[0] * ex + ay[0] * ey + az[0] * ez, ty = ax[1] * ex + ay[1] * ey + az[1] * ez, tz = ax[2] * ex + ay[2] * ey + az[2] * ez;
-        const float h = DCM_ENV_SCALE * shz_invf_fsrra(0.05f + pos(0.95f + ty)), px = tx * h, pz = tz * h, far2 = px * px + pz * pz;
-        const float rim = far2 > 0.96f ? 0.49f * shz_inv_sqrtf(far2) : 0.5f;
-        o->u = 0.5f + rim * px, o->v = 0.5f + rim * pz;
-    }
+// Where direction `d` mirrored in normal `n` is on the map: GT3 reads its map with the angle from the eye squeezed (sin half
+// of it x 0.9) and tilted 15 degrees up; the result's place on the map (dcm_probe), from its middle.
+void mirrored(const float d[3], const float n[3], const Look& k, float uv[2]) {
+    const float two = 2 * dot3(d, n), r[3] = {d[0] - two * n[0], d[1] - two * n[1], d[2] - two * n[2]};
+    const float e0 = dot3(k.x, r), e1 = dot3(k.y, r), e2 = dot3(k.z, r);
+    const float s2 = 0.405f * (1 - e2), c2 = 0.5f * (1 + e2) + 1e-4f, g = 0.9f * (1 - s2) * shz_inv_sqrtf((1 - s2) * c2);
+    const float ex = e0 * g, ey = e1 * g, ez = 1 - 2 * s2;
+    float w[3];
+    for (int j = 0; j < 3; ++j) w[j] = W.x[j] * ex + (0.966f * W.y[j] - 0.259f * W.z[j]) * ey + (0.259f * W.y[j] + 0.966f * W.z[j]) * ez;
+    const float h = 0.5f * DCM_ENV_SCALE * shz_invf_fsrra(0.05f + pos(0.95f + w[1]));
+    uv[0] = w[0] * h, uv[1] = w[2] * h;
+    const float far2 = uv[0] * uv[0] + uv[1] * uv[1];
+    if (far2 <= 0.24f) return;
+    const float rim = 0.49f * shz_inv_sqrtf(far2);
+    uv[0] *= rim, uv[1] *= rim;
 }
 
-// The same for a grey reflection no brighter than its map, as nearly all are (dc_car.cpp).
-bool mirror_quick(const Point* v, unsigned n, Cv* o, const Grid& gr, const dcm_material& mt, const Look& k) {
-    for (int j = 0; j < 3; ++j)
-        if (mt.c0[j] != mt.c0[0] || mt.c1[j] != mt.c1[0]) return false;
-    if (mt.c0[0] > 1 || mt.c1[0] < 0 || mt.c1[0] > mt.c0[0]) return false;
-    const shz_vec4_t none = shz_vec4_init(0, 0, 0, 0);
-    const float from[3] = {gr.origin[0] - k.eye[0], gr.origin[1] - k.eye[1], gr.origin[2] - k.eye[2]}, s = gr.step, to_unit = 1 / (127 * s);
-    const auto row = [&](const float* a) { return shz_vec4_init(a[0] * s, a[1] * s, a[2] * s, dot3(a, from)); };
-    const shz_vec4_t x = row(k.x), y = row(k.y), z = row(k.z);
+// A car's mirror, near enough: one direction from the eye for all of it, and the place on the map a straight line of the
+// normal (a n + b), the closest to `mirrored` for the normals that face the eye. A point is then one matrix.
+struct Gloss {
+    float d[3];     // from the eye
+    float uv[2][4]; // a and b
+};
+
+void fit(Gloss& o, const Look& k, const float middle[3]) {
+    for (int j = 0; j < 3; ++j) o.d[j] = middle[j] - k.eye[j];
+    const float one = shz_inv_sqrtf(dot3(o.d, o.d) + 1e-12f);
+    for (float& x : o.d) x *= one;
+    float m[4][6] = {}; // least squares: the normals' products, and with u and v
+    for (int y = 0; y < 2; ++y)
+        for (int x = -1; x < 2; ++x)
+            for (int z = -1; z < 2; ++z) { // (a car's normals: none much below level)
+                if (!x && !y && !z) continue;
+                const float s = shz_inv_sqrtf(float(x * x + y * y + z * z)), n[3] = {float(x) * s, float(y) * s, float(z) * s};
+                const float weight = 0.02f + pos(-dot3(o.d, n));
+                float a[6] = {n[0], n[1], n[2], 1};
+                mirrored(o.d, n, k, a + 4);
+                for (int r = 0; r < 4; ++r)
+                    for (int c = r; c < 6; ++c) m[r][c] += weight * a[r] * a[c];
+            }
+    for (int r = 0; r < 4; ++r) { // (symmetric: no pivots needed)
+        const float by = 1 / m[r][r];
+        for (int q = r + 1; q < 4; ++q) {
+            const float f = m[r][q] * by;
+            for (int c = q; c < 6; ++c) m[q][c] -= f * m[r][c];
+        }
+    }
+    for (int q = 0; q < 2; ++q)
+        for (int r = 3; r >= 0; --r) {
+            float v = m[r][4 + q];
+            for (int c = r + 1; c < 4; ++c) v -= m[r][c] * o.uv[q][c];
+            o.uv[q][r] = v / m[r][r];
+        }
+}
+
+// The points' places on the map and their colour, the material's by how squarely the eye meets them. The alpha is the corners'.
+void gloss_points(const Point* v, unsigned n, Cv* o, const dcm_material& mt, const Gloss& k) {
+    constexpr float unit = 1.0f / 127;
+    const auto row = [&](const float* a, float by, float more) { return shz_vec4_init(a[0] * by, a[1] * by, a[2] * by, more); };
+    const shz_vec4_t none = shz_vec4_init(0, 0, 0, 0), x = row(k.uv[0], unit, 0.5f + k.uv[0][3]), y = row(k.uv[1], unit, 0.5f + k.uv[1][3]);
+    const bool grey = mt.c0[0] == mt.c0[1] && mt.c0[0] == mt.c0[2] && mt.c1[0] == mt.c1[1] && mt.c1[0] == mt.c1[2];
+    if (grey && mt.c0[0] <= 1 && mt.c1[0] >= 0 && mt.c1[0] <= mt.c0[0]) { // nearly all
+        const shz_vec4_t z = row(k.d, 127.5f * mt.c1[0] * unit, 0);
+        shz_xmtrx_load_rows_4x4(&x, &y, &z, &none);
+        const float full = 255 * mt.c0[0];
+        dc_car_gloss(v, o, n, &full);
+        return;
+    }
+    const shz_vec4_t z = row(k.d, 0.5f * unit, 0);
     shz_xmtrx_load_rows_4x4(&x, &y, &z, &none);
-    // (mirror_points' squeeze with t = 1 + e2: 1 - s2 = a0 + a1 t, c2 = t / 2)
-    constexpr float t0 = 1.0002f, a1 = 0.405f;
-    const dc_car_glass glass = {-2 * to_unit * to_unit, 127.5f * mt.c1[0] * to_unit, 255 * mt.c0[0], a1, 0.595f - a1 * t0, t0};
-    dc_car_mirror(v, o, n, &glass);
-    const auto map = [&](int j, float by, float more) {
-        const float g = 0.9f * 1.41421356f * by, y1 = (0.966f * W.y[j] - 0.259f * W.z[j]) * g, z1 = (0.259f * W.y[j] + 0.966f * W.z[j]) * by;
-        return shz_vec4_init(W.x[j] * g, y1, z1 * 0.81f, z1 * 0.19f + more);
-    };
-    const shz_vec4_t u = map(0, 0.5f * DCM_ENV_SCALE, 0), w = map(1, 1, 1.001f), q = map(2, 0.5f * DCM_ENV_SCALE, 0);
-    shz_xmtrx_load_rows_4x4(&u, &w, &q, &none);
-    dc_car_mirror_map(o, n);
-    return true;
+    const float full = 255.0f / gain_of(mt);
+    const float c0[3] = {mt.c0[0] * full, mt.c0[1] * full, mt.c0[2] * full}, c1[3] = {mt.c1[0] * full, mt.c1[1] * full, mt.c1[2] * full};
+    for (const Point* const end = v + n; v != end; ++v, ++o) {
+        const shz_vec4_t p = shz_xmtrx_transform_vec4(shz_vec4_init(normal(*v, 0), normal(*v, 1), normal(*v, 2), 1));
+        const float in = p.z - std::fabs(p.z);
+        o->u = p.x, o->v = p.y, o->argb = pack(0, pos(c0[0] + c1[0] * in), pos(c0[1] + c1[1] * in), pos(c0[2] + c1[2] * in));
+    }
 }
 
 // What the strips of a block are sent with.
@@ -1066,6 +1097,8 @@ void draw_points(const dc_course* c, const Set& d, const float m[12], int list, 
         load_matrix(m, nullptr), look_at(d, list, true, false);
     }
     Paint paint;
+    Gloss gloss;
+    bool fitted = false;
     for (unsigned gi = 0; gi < d.n.ngroups; ++gi) {
         const dcm_group& g = d.g[gi];
         const unsigned seen = d.seen[gi];
@@ -1088,7 +1121,7 @@ void draw_points(const dc_course* c, const Set& d, const float m[12], int list, 
             if (std::min(kind, int(TR)) != list) continue;
             const bool plain = s.mode == DCM_PRELIT || s.mode == DCM_SHADE;
             if (s.mode == DCM_SPHERE || s.mode == DCM_PANORAMA || (!plain && s.mat >= c->nmats)) continue; // (a course's)
-            if (s.mode == DCM_REFLECT && !(look.reflection > 0 && (look.map[0] || look.map[1]))) continue;
+            if (s.mode == DCM_REFLECT && !(look.reflection > 0 && look.map)) continue;
             if (of[si] != now) {
                 now = of[si];
                 const Block& b = d.block[now];
@@ -1110,7 +1143,11 @@ void draw_points(const dc_course* c, const Set& d, const float m[12], int list, 
                     break;
                 case DCM_SHEEN: sheen_points(v, b.n, o, gr, paint, look); break;
                 case DCM_REFLECT:
-                    if (!mirror_quick(v, b.n, o, gr, *paint.mt, look)) mirror_points(v, b.n, o, gr, *paint.mt, look);
+                    if (!fitted) {
+                        const float middle[3] = {0.5f * (g.lo[0] + g.hi[0]), 0.5f * (g.lo[1] + g.hi[1]), 0.5f * (g.lo[2] + g.hi[2])};
+                        fit(gloss, look, middle), fitted = true;
+                    }
+                    gloss_points(v, b.n, o, *paint.mt, gloss);
                     break;
                 case DCM_SHADE:
                     for (unsigned i = 0; i < b.n; ++i) o[i].argb = pack(byte(float(v[i].c[3]) * look.shade[3]), look.shade[0], look.shade[1], look.shade[2]);
@@ -1127,13 +1164,9 @@ void draw_points(const dc_course* c, const Set& d, const float m[12], int list, 
             st->strips++;
             const auto send = [&](const Send& k) { cut ? send_cut(q, n, k, fogged) : send_corners(q, n, k); };
             const bool cull = s.flags & DCM_STRIP_CULL;
-            if (s.mode == DCM_REFLECT) { // once a map, each its share
-                for (int j = 0; j < 2; ++j) {
-                    const float share = look.map_share[j] * look.reflection;
-                    if (!look.map[j] || share <= 0) continue;
-                    header(look.map[j], ADD, cull);
-                    send({0, share * gain_of(*paint.mt), 0});
-                }
+            if (s.mode == DCM_REFLECT) {
+                header(look.map, ADD, cull);
+                send({0, look.reflection * gain_of(*paint.mt), 0});
                 continue;
             }
             const Tex* t = s.tex >= 0 && s.tex < c->ntex ? &c->tex[s.tex] : nullptr;
@@ -1152,21 +1185,18 @@ void to_camera(const float m[12], float o[12]) { // W.cam x m
     }
 }
 
-// The two reflection maps nearest a car and their shares: all of the nearest where it was made, half and half between two.
-void find_maps(const float at[3], Look& k) {
-    float best[2] = {1e30f, 1e30f};
+// The reflection map nearest a car.
+const Tex* find_map(const float at[3]) {
+    float best = 1e30f;
+    const Tex* map = nullptr;
     const dc_course* c = W.c;
     for (int i = 0; c && i < c->nprobes; ++i) {
         const dcm_probe& p = c->probe[i];
         if (p.tex < 0 || p.tex >= c->ntex || !c->tex[p.tex].vram) continue;
         const float d[3] = {p.pos[0] - at[0], p.pos[1] - at[1], p.pos[2] - at[2]}, q = dot3(d, d);
-        if (q < best[0]) best[1] = best[0], k.map[1] = k.map[0], best[0] = q, k.map[0] = &c->tex[p.tex];
-        else if (q < best[1]) best[1] = q, k.map[1] = &c->tex[p.tex];
+        if (q < best) best = q, map = &c->tex[p.tex];
     }
-    k.map_share[0] = 1;
-    if (!k.map[1]) return;
-    const float a = std::sqrt(best[0]), b = std::sqrt(best[1]);
-    k.map_share[1] = a / (a + b + 1e-6f), k.map_share[0] = 1 - k.map_share[1];
+    return map;
 }
 
 void draw_car(const dc_placed& p, int list) {
@@ -1193,15 +1223,14 @@ void draw_car(const dc_placed& p, int list) {
         for (int i = 0; i < p.nshadow; ++i) shadow(DCM_SHADOW, p.shadow[i][0], p.shadow[i][1], p.shadow[i][2]);
         if (W.env->shadow_alpha > 0) shadow(DCM_CONTACT, 0, 0, W.env->shadow_alpha);
     }
-    Look maps{};
+    const Tex* map = nullptr;
     const float at[3] = {p.body[3], p.body[7], p.body[11]};
-    if (list == TR && W.env && W.env->reflection > 0 && p.reflection > 0) find_maps(at, maps);
+    if (list == TR && W.env && W.env->reflection > 0 && p.reflection > 0) map = find_map(at);
     auto part = [&](const Set& d, const float* where) {
         if (!(d.any >> list & 1)) return;
         to_camera(where, m);
         Look k = look_of(where, &p.lights);
-        for (int q = 0; q < 2; ++q) k.map[q] = maps.map[q], k.map_share[q] = maps.map_share[q];
-        k.lamp = p.lamp, k.reflection = p.reflection;
+        k.map = map, k.lamp = p.lamp, k.reflection = p.reflection;
         draw_points(c, d, m, list, k);
     };
     part(sets[DCM_WORLD], p.body);

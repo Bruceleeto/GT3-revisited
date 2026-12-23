@@ -4,7 +4,7 @@
 // an interpreter (qemu-sh4 has no fsrra).
 //
 // The matrix unit does most: a place; a normal's light and shine together make a colour (columns: diffuse, specular, -, base);
-// a view ray and a normal go to the eye's frame, where the reflected ray is one step away; that ray to its place on the map.
+// a normal makes a reflection's place on the map and its brightness.
 #include "dc_car.h"
 
 #include <cmath>
@@ -46,30 +46,10 @@ void dc_car_light_sat(const dc_point* v, dc_cv* o, unsigned n, const dc_car_lamp
 void dc_car_light_8(const dc_point* v, dc_cv* o, unsigned n, const dc_car_lamp* k) { light(v, o, n, k, 3); }
 void dc_car_light_16(const dc_point* v, dc_cv* o, unsigned n, const dc_car_lamp* k) { light(v, o, n, k, 4); }
 
-void dc_car_mirror(const dc_point* v, dc_cv* o, unsigned n, const dc_car_glass* k) {
+void dc_car_gloss(const dc_point* v, dc_cv* o, unsigned n, const float* full) {
     for (; n; --n, ++v, ++o) {
-        shz_vec4_t e = at(v);
-        const shz_vec4_t m = shz_xmtrx_transform_vec4(shz_vec4_init(side(v, 0), side(v, 1), side(v, 2), 0));
-        const float one = shz_inv_sqrtf_fsrra(shz_dot6f(e.x, e.y, e.z, e.x, e.y, e.z));
-        e.x *= one, e.y *= one, e.z *= one;
-        const float vn = shz_dot6f(e.x, e.y, e.z, m.x, m.y, m.z), two = vn * k->twice;
-        e.x += two * m.x, e.y += two * m.y, e.z += two * m.z;
-        o->argb = uint32_t(int((vn - std::fabs(vn)) * k->edge + k->full)) * 0x10101u;
-        const float t = e.z + k->t0, a = k->a0 + k->a1 * t, g = a * shz_inv_sqrtf_fsrra(a * t);
-        o->u = e.x * g, o->v = e.y * g, o->w = e.z;
-    }
-}
-void dc_car_mirror_map(dc_cv* o, unsigned n) {
-    for (; n; --n, ++o) {
-        const shz_vec4_t p = shz_xmtrx_transform_vec4(shz_vec4_init(o->u, o->v, o->w, 1));
-        const float h = shz_invf_fsrra(p.y);
-        float x = p.x * h, y = p.z * h;
-        const float far2 = x * x + y * y;
-        if (far2 > 0.24f) {
-            const float rim = 0.49f * shz_inv_sqrtf_fsrra(far2);
-            x *= rim, y *= rim;
-        }
-        o->u = 0.5f + x, o->v = 0.5f + y;
+        const shz_vec4_t p = shz_xmtrx_transform_vec4(shz_vec4_init(side(v, 0), side(v, 1), side(v, 2), 1));
+        o->u = p.x, o->v = p.y, o->argb = uint32_t(int(p.z - std::fabs(p.z) + *full)) * 0x10101u;
     }
 }
 }
@@ -565,14 +545,9 @@ asm(R"(
     LEAVE
     SATURATE
 
-! 74 cycles
-    ENTER   _dc_car_mirror
-    fmov.s  @r7+, fr12
-    fmov.s  @r7+, fr13
-    fmov.s  @r7+, fr14
-    fmov.s  @r7+, fr15
-    fmov.s  @r7+, fr2
-    fmov.s  @r7+, fr3
+! 27 cycles
+    ENTER   _dc_car_gloss
+    fmov.s  @r7, fr12
     mov     r5, r8
     add     #24, r8
     mov     #1, r14
@@ -582,12 +557,10 @@ asm(R"(
     add     #1, r14         ! 0x10101
     mov     r4, r7
     add     #50, r7
-    mov.w   @r4+, r0
-    mov.w   @r4+, r1
-    mov.w   @r4+, r2
-    extu.w  r0, r0
-    extu.w  r1, r1
-    extu.w  r2, r2
+    add     #6, r4
+    mov.b   @r4+, r0
+    mov.b   @r4+, r1
+    mov.b   @r4+, r2
     lds     r0, fpul
     float   fpul, fr4
     lds     r1, fpul
@@ -595,142 +568,42 @@ asm(R"(
     lds     r2, fpul
     float   fpul, fr6
     fldi1   fr7
-    mov.b   @r4+, r0
-    mov.b   @r4+, r1
-    mov.b   @r4+, r2
-    add     #1, r4
-    lds     r0, fpul
-    float   fpul, fr8
-    lds     r1, fpul
-    float   fpul, fr9
-    lds     r2, fpul
-    float   fpul, fr10
-    fldi0   fr11
+    add     #7, r4
     add     #10, r7
     pref    @r7
-    ftrv    xmtrx, fv4
     .align  5
 1:
-    fipr    fv4, fv4
-    ftrv    xmtrx, fv8
-    fsrra   fr7
-    fmul    fr7, fr6
-    fmul    fr7, fr5
-    add     #10, r7
-    fmul    fr7, fr4
-    fipr    fv4, fv8
-    fmov    fr11, fr0
-    fmov    fr11, fr1
-    fmul    fr12, fr0
-    fabs    fr1
-    fsub    fr1, fr11
-    fmac    fr0, fr9, fr5
-    fmul    fr13, fr11
-    fmac    fr0, fr10, fr6
-    fadd    fr14, fr11
-    fmov    fr6, fr1
-    fadd    fr3, fr1
-    ftrc    fr11, fpul
-    mov.w   @r4+, r0
-    fmac    fr0, fr8, fr4
-    sts     fpul, r3
-    fmov    fr1, fr0
-    fmul    fr15, fr0
-    fadd    fr2, fr0
-    fmul    fr0, fr1
-    fsrra   fr1
-    extu.w  r0, r0
-    mul.l   r3, r14
-    sts     macl, r3
-    mov.w   @r4+, r1
-    fmul    fr0, fr1
-    fmul    fr1, fr5
-    mov.l   r3, @(24, r5)
-    fmov.s  fr6, @r5
-    add     #32, r5
-    dt      r6
-    mov.w   @r4+, r2
-    fmul    fr1, fr4
-    lds     r0, fpul
+    ftrv    xmtrx, fv4
     fmov.s  fr5, @-r8
+    fmov    fr6, fr9
+    dt      r6
+    add     #10, r7
+    fmov    fr6, fr8
+    fabs    fr8
+    fsub    fr8, fr9
     fmov.s  fr4, @-r8
-    float   fpul, fr4
-    add     #40, r8
-    fldi1   fr7
+    fadd    fr12, fr9
     mov.b   @r4+, r0
-    extu.w  r1, r1
-    extu.w  r2, r2
+    mov.b   @r4+, r1
+    add     #40, r8
+    ftrc    fr9, fpul
+    mov.b   @r4+, r2
+    sts     fpul, r3
+    lds     r0, fpul
+    fldi1   fr7
+    float   fpul, fr4
+    mul.l   r3, r14
     lds     r1, fpul
+    sts     macl, r3
     float   fpul, fr5
     lds     r2, fpul
     float   fpul, fr6
-    lds     r0, fpul
-    float   fpul, fr8
-    ftrv    xmtrx, fv4
-    mov.b   @r4+, r1
-    mov.b   @r4+, r2
-    lds     r1, fpul
-    float   fpul, fr9
-    lds     r2, fpul
-    float   fpul, fr10
-    fldi0   fr11
+    mov.l   r3, @(24, r5)
+    add     #32, r5
     pref    @r7
     bf.s    1b
-    add     #1, r4
+    add     #7, r4
     LEAVE
-
-! 34 cycles
-    ENTER   _dc_car_mirror_map
-    mov     r5, r6
-    mov     r4, r7
-    mov     r4, r5
-    add     #16, r4
-    add     #24, r5
-    mova    5f, r0
-    fmov.s  @r0+, fr13
-    fmov.s  @r0+, fr14
-    fmov.s  @r0+, fr15
-    fmov.s  @r4+, fr4
-    fmov.s  @r4+, fr5
-    fmov.s  @r7, fr6
-    fldi1   fr7
-    add     #32, r7
-    add     #24, r4
-    .align  5
-1:
-    ftrv    xmtrx, fv4
-    fmul    fr5, fr5
-    fsrra   fr5
-    fmul    fr5, fr4
-    fmul    fr5, fr6
-    fmov    fr4, fr1
-    fmul    fr4, fr1
-    fmov    fr6, fr0
-    fmac    fr0, fr6, fr1
-    fcmp/gt fr15, fr1
-    fldi1   fr7
-    bt      9f
-8:
-    fadd    fr13, fr6
-    fadd    fr13, fr4
-    fmov.s  fr6, @-r5
-    fmov.s  fr4, @-r5
-    fmov.s  @r4+, fr4
-    fmov.s  @r4+, fr5
-    fmov.s  @r7, fr6
-    add     #32, r7
-    dt      r6
-    add     #24, r4
-    bf.s    1b
-    add     #40, r5
-    LEAVE
-9:  fsrra   fr1
-    fmul    fr14, fr1
-    fmul    fr1, fr4
-    bra     8b
-    fmul    fr1, fr6
-    .align  2
-5:  .float  0.5, 0.49, 0.24
 
 ! 16 cycles
     ENTER   _dc_car_send
