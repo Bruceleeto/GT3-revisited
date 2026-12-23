@@ -88,6 +88,7 @@ private:
     friend class GameFonts;
     GameFont(GameFonts* owner, const LatinFont* data) : owner_(owner), data_(data) {}
     SDL_FRect render(const TextLayout& lay, const TextStyle& style);
+    const TextLayout& laid_out(float x, float y, std::string_view s, bool game, const TextStyle& style) const; // (good until the next)
     void lay_out(float x, float y, std::string_view utf8, const TextStyle& style, TextLayout& out) const;
     void lay_out_game(float x, float y, ByteSpan game_text, const TextStyle& style, TextLayout& out) const;
 

@@ -4,6 +4,8 @@
 #include "platform/dc_mimic.h"
 #include "vfs/vfs.h"
 
+#include <atomic>
+#include <bit>
 #include <algorithm>
 #include <mutex>
 
@@ -16,6 +18,8 @@ namespace gt3r::text {
 namespace {
 
 constexpr int kKanjiPageSize = 512; // cells per page = (512 / cell)^2
+
+std::string_view view(ByteSpan s) { return {reinterpret_cast<const char*>(s.data()), s.size()}; }
 
 LayoutOptions options(const TextStyle& s) {
     LayoutOptions o;
@@ -50,12 +54,64 @@ struct Scratch {
     std::u32string text;
     std::vector<GlyphRef> refs;
     TextLayout lay;
+    // The layouts of the last texts, by what they were made of: most of a screen's are the same the next frame.
+    struct Kept {
+        const LatinFont* font = nullptr;
+        unsigned fonts = 0; // g_fonts_loaded when made
+        unsigned used = 0; // the later the greater
+        bool game = false;
+        float at[2] = {};
+        LayoutOptions o;
+        std::string text;
+        TextLayout lay;
+    };
+    std::vector<Kept> kept; // 64 once there is a text, two places for each
+    unsigned uses = 0;
 };
+std::atomic<unsigned> g_fonts_loaded{1};
+constexpr size_t kKeptText = 40; // bytes at most
 Scratch& scratch() {
     static thread_local Scratch s;
     return s;
 }
+
+bool same(const LayoutOptions& a, const LayoutOptions& b) {
+    return a.scale_x == b.scale_x && a.scale_y == b.scale_y && a.spacing == b.spacing && a.line_spacing == b.line_spacing &&
+           a.align == b.align && a.valign == b.valign;
+}
+
+// The kept layout of a text, or the place for it with `font` null; none for a long one, or one that may need the kanji font.
+Scratch::Kept* kept(const LatinFont* font, bool game, std::string_view s, float x, float y, const LayoutOptions& o) {
+    if (s.size() > kKeptText) return nullptr;
+    u32 h = game ? 0x811C9DC6u : 0x811C9DC5u;
+    for (char c : s) {
+        if (u8(c) >= 0x80) return nullptr;
+        h = (h ^ u8(c)) * 0x01000193u;
+    }
+    h ^= std::bit_cast<u32>(x) >> 13 ^ std::bit_cast<u32>(y) >> 11 ^ u32(uintptr_t(font) >> 4);
+    Scratch& all = scratch();
+    if (all.kept.empty()) all.kept.resize(64);
+    Scratch::Kept* const two = &all.kept[(h ^ h >> 6 ^ h >> 15) & 62];
+    const unsigned fonts = g_fonts_loaded.load(std::memory_order_relaxed);
+    for (Scratch::Kept* k = two; k < two + 2; ++k)
+        if (k->font == font && k->fonts == fonts && k->game == game && k->at[0] == x && k->at[1] == y && same(k->o, o) && k->text == s)
+            return k->used = ++all.uses, k;
+    Scratch::Kept& k = two[two[1].used < two[0].used];
+    k.used = ++all.uses;
+    k.font = nullptr, k.fonts = fonts, k.game = game, k.at[0] = x, k.at[1] = y, k.o = o, k.text = s;
+    return &k;
+}
 } // namespace
+
+const TextLayout& GameFont::laid_out(float x, float y, std::string_view s, bool game, const TextStyle& style) const {
+    Scratch::Kept* k = kept(data_, game, s, x, y, options(style));
+    if (k && k->font) return k->lay;
+    TextLayout& lay = k ? k->lay : scratch().lay;
+    if (game) lay_out_game(x, y, ByteSpan(reinterpret_cast<const u8*>(s.data()), s.size()), style, lay);
+    else lay_out(x, y, s, style, lay);
+    if (k) k->font = data_;
+    return lay;
+}
 
 void GameFont::lay_out(float x, float y, std::string_view utf8, const TextStyle& style, TextLayout& out) const {
     std::u32string& text = scratch().text;
@@ -88,27 +144,21 @@ TextLayout GameFont::layout_game(float x, float y, ByteSpan game_text, const Tex
 }
 
 SDL_FPoint GameFont::measure(std::string_view utf8, const TextStyle& style) const {
-    TextLayout& lay = scratch().lay;
-    lay_out(0, 0, utf8, style, lay);
+    const TextLayout& lay = laid_out(0, 0, utf8, false, style);
     return {lay.width, lay.height};
 }
 
 SDL_FPoint GameFont::measure_game(ByteSpan game_text, const TextStyle& style) const {
-    TextLayout& lay = scratch().lay;
-    lay_out_game(0, 0, game_text, style, lay);
+    const TextLayout& lay = laid_out(0, 0, view(game_text), true, style);
     return {lay.width, lay.height};
 }
 
 SDL_FRect GameFont::draw(float x, float y, std::string_view utf8, const TextStyle& style) {
-    TextLayout& lay = scratch().lay;
-    lay_out(x, y, utf8, style, lay);
-    return render(lay, style);
+    return render(laid_out(x, y, utf8, false, style), style);
 }
 
 SDL_FRect GameFont::draw_game(float x, float y, ByteSpan game_text, const TextStyle& style) {
-    TextLayout& lay = scratch().lay;
-    lay_out_game(x, y, game_text, style, lay);
-    return render(lay, style);
+    return render(laid_out(x, y, view(game_text), true, style), style);
 }
 
 SDL_FRect GameFont::render(const TextLayout& lay, const TextStyle& style) {
@@ -143,6 +193,7 @@ GameFonts::GameFonts() = default;
 GameFonts::~GameFonts() { unload(); }
 
 void GameFonts::unload() {
+    ++g_fonts_loaded;
 #ifndef _arch_dreamcast // (the Dreamcast's are the game's: Data::dc_atlas)
     for (auto& f : fonts_)
         for (SDL_Texture*& t : f->atlas_)
