@@ -304,11 +304,11 @@ private:
     // Lamp row / glyph runs in individual colours (odometer font glyphs), pen = left baseline.
     void glyph_run(SDL_Renderer* r, float x, float y, const std::vector<std::pair<std::string, SDL_Color>>& run,
                    const char* font);
-    void polygon_strip(SDL_Renderer* r, const std::vector<SDL_FPoint>& pts, SDL_Color c); // HUD units
-    const Image* image(const std::string& name) const;
+    void polygon_strip(SDL_Renderer* r, std::initializer_list<SDL_FPoint> points, SDL_Color c); // HUD units
+    const Image* image(std::string_view name) const;
 
     text::GameFonts fonts_;
-    std::map<std::string, Image> images_; // display.imgs entries by name
+    std::map<std::string, Image, std::less<>> images_; // display.imgs entries by name
     bool fonts_ok_ = false;
     // Course map.
     Image map_;

@@ -251,7 +251,7 @@ void Hud::set_course_map(SDL_Renderer* r, ByteSpan g) {
     map_.tex = make_texture(r, m.w, m.h, m.rgba);
 }
 
-const Hud::Image* Hud::image(const std::string& name) const {
+const Hud::Image* Hud::image(std::string_view name) const {
     auto it = images_.find(name);
     return it == images_.end() || !it->second.tex ? nullptr : &it->second;
 }
@@ -338,10 +338,12 @@ void Hud::glyph_run(SDL_Renderer* r, float x, float y, const std::vector<std::pa
     }
 }
 
-void Hud::polygon_strip(SDL_Renderer* r, const std::vector<SDL_FPoint>& pts, SDL_Color c) {
-    std::vector<SDL_Vertex> v;
+void Hud::polygon_strip(SDL_Renderer* r, std::initializer_list<SDL_FPoint> points, SDL_Color c) {
+    static std::vector<SDL_Vertex> v; // (kept: this runs every frame)
+    v.clear();
+    const SDL_FPoint* const pts = points.begin();
     SDL_FColor fc = fcol(c);
-    for (size_t i = 0; i + 2 < pts.size(); ++i)
+    for (size_t i = 0; i + 2 < points.size(); ++i)
         for (size_t k = 0; k < 3; ++k) {
             SDL_Vertex vx{};
             vx.position = {ux(pts[i + k].x), uy(pts[i + k].y)};
@@ -400,7 +402,14 @@ void Hud::draw_meter_needle(SDL_Renderer* r, const Meter& m, float value) {
     // of its length), untextured RGB (0xC0, 0, 0), 8 passes at 1/8 each, swept over the last
     // frame's movement and jittered by sub-pixel steps.
     float& last = needle_prev_[size_t(std::clamp(m.needle, 0, int(needle_prev_.size()) - 1))];
+#ifdef _arch_dreamcast
+    NeedlePass passes[1]{}; // (once, as solid as the eight come to: no sweep)
+    passes[0].angle = angle(value);
+    constexpr float alpha = 0.66f;
+#else
     const std::array<NeedlePass, 8> passes = needle_passes(angle(value), last);
+    constexpr float alpha = 0.125f;
+#endif
     last = angle(value);
     const float len = m.n1 - m.n0;
     SDL_BlendMode prev_blend = SDL_BLENDMODE_NONE;
@@ -416,7 +425,7 @@ void Hud::draw_meter_needle(SDL_Renderer* r, const Meter& m, float value) {
             return SDL_FPoint{ux(px + ps.dx + wx * rx), uy(py + ps.dy + wy * ry)};
         };
         SDL_FPoint q[4] = {np(0, 0.02f), np(1, 0.01f), np(0, -0.02f), np(1, -0.01f)};
-        for (int i : {0, 1, 2, 1, 3, 2}) v[k++] = {q[i], {192.0f / 255.0f, 0.0f, 0.0f, 0.125f}, {}};
+        for (int i : {0, 1, 2, 1, 3, 2}) v[k++] = {q[i], {192.0f / 255.0f, 0.0f, 0.0f, alpha}, {}};
     }
     SDL_RenderGeometry(r, nullptr, v, k, nullptr, 0);
     SDL_SetRenderDrawBlendMode(r, prev_blend);
