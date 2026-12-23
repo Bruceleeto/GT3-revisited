@@ -359,6 +359,77 @@ Under under_of(const scene::Model& m, const scene::Mesh& mesh) {
     return out;
 }
 
+// A course's cut-out strips with no hole in the part of the texture they show, to the opaque list: it costs the PVR less.
+// Not those that lie on another surface (they would flicker in it: the cut-outs are drawn a little nearer).
+void solid_strips(const Out& out, Out::Set& s) {
+    using render::Vec3;
+    struct Tri {
+        Vec3 p[3], n;
+        float lo[3], hi[3];
+        size_t strip;
+    };
+    std::vector<Tri> tris;
+    std::vector<char> solid(s.strips.size());
+    size_t at = 0;
+    for (size_t i = 0; i < s.strips.size(); at += s.strips[i++].len) {
+        const dcm_strip& d = s.strips[i];
+        if (d.flags & DCM_STRIP_BLEND) continue;
+        const dcm_vert* v = &s.verts[at];
+        if (d.flags & DCM_STRIP_ALPHA_TEST && d.tex >= 0) {
+            const dcm_texture& t = out.tex[size_t(d.tex)];
+            float lo[2] = {1e30f, 1e30f}, hi[2] = {-1e30f, -1e30f};
+            bool ok = true;
+            for (u32 k = 0; k < d.len; ++k) {
+                lo[0] = std::min(lo[0], v[k].u), hi[0] = std::max(hi[0], v[k].u);
+                lo[1] = std::min(lo[1], v[k].v), hi[1] = std::max(hi[1], v[k].v);
+                ok = ok && v[k].argb >> 24 >= 250;
+            }
+            const int x0 = int(std::floor(lo[0] * t.w - 0.5f)), x1 = std::min(int(std::ceil(hi[0] * t.w + 0.5f)), x0 + t.w);
+            const int y0 = int(std::floor(lo[1] * t.h - 0.5f)), y1 = std::min(int(std::ceil(hi[1] * t.h + 0.5f)), y0 + t.h);
+            for (int y = y0; ok && y < y1; ++y) // (sizes are powers of two)
+                for (int x = x0; ok && x < x1; ++x) ok = out.texels[size_t(d.tex)].px[size_t(y & (t.h - 1)) * t.w + size_t(x & (t.w - 1))] >> 24 == 255;
+            solid[i] = ok;
+        }
+        for (u32 k = 0; k + 2 < d.len; ++k) {
+            Tri t{};
+            for (u32 j = 0; j < 3; ++j) t.p[j] = {v[k + j].x, v[k + j].y, v[k + j].z};
+            t.n = render::cross(t.p[1] - t.p[0], t.p[2] - t.p[0]);
+            const float l = render::length(t.n);
+            if (l < 1e-6f) continue;
+            t.n = t.n * (1 / l);
+            for (int j = 0; j < 3; ++j) {
+                const float q[3] = {(&t.p[0].x)[j], (&t.p[1].x)[j], (&t.p[2].x)[j]};
+                t.lo[j] = std::min({q[0], q[1], q[2]}) - 0.1f, t.hi[j] = std::max({q[0], q[1], q[2]}) + 0.1f;
+            }
+            t.strip = i;
+            tris.push_back(t);
+        }
+    }
+    auto under = [&](const Tri& a, const Tri& b) { // some of `a` on `b`
+        if (std::fabs(render::dot(a.n, b.n)) < 0.98f) return false;
+        const Vec3 middle = (a.p[0] + a.p[1] + a.p[2]) * (1 / 3.0f);
+        for (int k = 0; k < 4; ++k) {
+            const Vec3 q = k == 3 ? middle : (middle + a.p[k]) * 0.5f;
+            if (std::fabs(render::dot(b.n, q - b.p[0])) > 0.06f) continue;
+            bool in = true;
+            for (int e = 0; e < 3 && in; ++e) in = render::dot(render::cross(b.p[(e + 1) % 3] - b.p[e], q - b.p[e]), b.n) >= -1e-4f;
+            if (in) return true;
+        }
+        return false;
+    };
+    for (const Tri& a : tris) {
+        if (!solid[a.strip]) continue;
+        for (const Tri& b : tris) {
+            if (b.strip == a.strip || b.lo[0] > a.hi[0] || b.hi[0] < a.lo[0] || b.lo[2] > a.hi[2] || b.hi[2] < a.lo[2] || b.lo[1] > a.hi[1] || b.hi[1] < a.lo[1]) continue;
+            if (!under(a, b) && !under(b, a)) continue;
+            solid[a.strip] = 0;
+            break;
+        }
+    }
+    for (size_t i = 0; i < solid.size(); ++i)
+        if (solid[i]) s.strips[i].flags &= u8(~DCM_STRIP_ALPHA_TEST);
+}
+
 // One set: every mesh a group, every primitive's triangles joined into strips where they share an edge. `lights`: a
 // course's (null: a car, lit as it is drawn). A course's passes that shine go to the set `shine`.
 void add_set(Out& out, int set, const scene::Model& m, const render::ItemLights* lights = nullptr, int shine = -1, bool only_shine = false) {
@@ -470,6 +541,7 @@ void add_set(Out& out, int set, const scene::Model& m, const render::ItemLights*
             };
             for (u32 k = 0; k + 2 < p.index_count; k += 3) {
                 const u32* t = &mesh.indices[p.first_index + k];
+                if (!weight.empty() && std::max({weight[t[0]], weight[t[1]], weight[t[2]]}) * 255 < 0.5f) continue; // (adds nothing)
                 if (strip.size() >= 3) { // the triangle on the strip's last edge, its winding kept: one vertex more
                     const u32 a = strip[strip.size() - 2], b = strip.back();
                     const bool odd = (strip.size() - 2) & 1; // (a strip's odd triangles are wound the other way)
@@ -728,6 +800,7 @@ int cmd_dc_course(Disc& disc, const Args& a) {
     }
     add_set(out, DCM_WORLD, line, &lights);
     o.scenery = false, o.backdrop = true;
+    solid_strips(out, out.sets[DCM_WORLD]);
     add_set(out, DCM_FAR, build_course_model(*data, o, a[0] + "/backdrop"), &lights);
     o.backdrop = false, o.sky = true;
     add_set(out, DCM_SKY, build_course_model(*data, o, a[0] + "/sky"), &lights);
