@@ -31,4 +31,17 @@ float powf(float x, float p) {
     return int(p) & 1 ? -r : r;
 }
 
+// The same for doubles, where a float's precision will do.
+double sin(double x) { return double(shz_sinf(float(x))); }
+double cos(double x) { return double(shz_cosf(float(x))); }
+double exp(double x) { return double(shz_expf(float(x))); }
+// (clocks: in doubles all through; one division where the quotient fits an int, as it nearly always does)
+double fmod(double x, double y) {
+    const double q = x / y;
+    if (!(q > -2147483000.0 && q < 2147483000.0)) return __builtin_isfinite(q) ? x - __builtin_floor(q) * y : 0.0;
+    double r = x - double(int(q)) * y;
+    if (x >= 0 ? r < 0 : r > 0) r = 0; // (the quotient rounded up to a whole number)
+    return r;
+}
+
 } // extern "C"
