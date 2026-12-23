@@ -304,6 +304,8 @@ extern "C" void dc_course_free(dc_course* c) {
     std::free(c);
 }
 
+constexpr unsigned kFor2d = 384; // KB of VRAM kept back for the 2D still to come (some 250 is in by then)
+
 static dc_course* load(const char* path, bool car) {
     FILE* f = std::fopen(path, "rb");
     dc_course* c = f ? static_cast<dc_course*>(std::calloc(1, sizeof(dc_course))) : nullptr;
@@ -335,14 +337,13 @@ static dc_course* load(const char* path, bool car) {
         Tex& x = c->tex[i];
         x.tint = t.tint, x.clamp = t.clamp & 3;
         x.kb = uint16_t(bytes >> 10);
-        // (some VRAM kept back for the frame's vertices)
         if (head >= t.size) continue;
         const uint64_t hash = car ? hash_of(dt, t.size) : 0;
         const auto there = std::find_if(g_shared.begin(), g_shared.end(), [&](const Shared& s) { return car && s.hash == hash; });
         if (there != g_shared.end()) {
             x.vram = there->vram, ++there->users;
         } else {
-            if (pvr_mem_available() <= bytes + 512 * 1024 || !(x.vram = pvr_mem_malloc(bytes))) {
+            if (pvr_mem_available() <= bytes + kFor2d * 1024 || !(x.vram = pvr_mem_malloc(bytes))) {
                 ++left_out, left_bytes += bytes;
                 continue;
             }
@@ -356,8 +357,8 @@ static dc_course* load(const char* path, bool car) {
         x.mode3 = (word & 0xFC000000u) | (0x1ffffffu & uint32_t(addr >> 3));
     }
     if (left_out)
-        std::printf("WARNING: out of VRAM: %s: %u of %d textures (%u KB) not loaded, drawn flat (%u KB free, 512 kept for the 2D)\n", path,
-                    unsigned(left_out), c->ntex, unsigned(left_bytes >> 10), unsigned(pvr_mem_available() >> 10));
+        std::printf("WARNING: out of VRAM: %s: %u of %d textures (%u KB) not loaded, drawn flat (%u KB free, %u kept for the 2D)\n", path,
+                    unsigned(left_out), c->ntex, unsigned(left_bytes >> 10), unsigned(pvr_mem_available() >> 10), kFor2d);
     std::free(dt);
     dt = nullptr;
     c->probe = static_cast<dcm_probe*>(std::malloc(sizeof(dcm_probe) * h.nprobes + 1));
