@@ -704,7 +704,7 @@ void mix(Paint& o, const dcm_material& mt, const Look& k) {
 inline float dot(const float* a, float x, float y, float z) { return shz_dot6f(a[0], a[1], a[2], x, y, z); }
 
 // A strip of the road's sheen: the light in the ray from the viewer 2 m above the eye, mirrored: (p.l - 2 p.n l.n) / |p|, to
-// the glint'th power. Zero: none on it, and it need not be placed.
+// the glint'th power. Zero: none on it that 16 bits a pixel show, and it need not be placed.
 uint32_t sheen_strip(uint32_t* o, const Pv* v, const Grid& gr, const int8_t (*nb)[4], int n, const uint32_t* colour, const Paint& paint,
                      const Look& k) {
     const float x0 = gr.origin[0] - k.above[0], y0 = gr.origin[1] - k.above[1], z0 = gr.origin[2] - k.above[2], step = gr.step;
@@ -726,12 +726,12 @@ uint32_t sheen_strip(uint32_t* o, const Pv* v, const Grid& gr, const int8_t (*nb
         if (paint.glint > 8) c *= c;
         c *= float(a);
         o[i] = pack(255, r * c, g * c, b * c);
-        lit |= o[i] & 0xffffff;
+        lit |= o[i] & 0xfcfcfc;
     }
     return lit;
 }
 
-// A course's strip that mirrors: its colours (and texture coordinates) by its mode: `p` its vertices' places, `nb` their normals. Zero: no light on it.
+// A course's strip that mirrors: its colours (and texture coordinates) by its mode: `p` its vertices' places, `nb` their normals. Zero: no light on it to see.
 uint32_t colour_strip(Cv* sv, const Pv* v, const Grid& gr, const int8_t (*nb)[4], int n, const dcm_strip& s, const Paint& paint,
                       const Look& k) {
     constexpr float unit = 1.0f / 127;
@@ -758,7 +758,7 @@ uint32_t colour_strip(Cv* sv, const Pv* v, const Grid& gr, const int8_t (*nb)[4]
         const float in = 0.5f * (vn - std::fabs(vn));
         o.argb = pack(255, float(o.argb >> 16 & 255) * pos(mt.c0[0] + mt.c1[0] * in) * w,
                       float(o.argb >> 8 & 255) * pos(mt.c0[1] + mt.c1[1] * in) * w, float(o.argb & 255) * pos(mt.c0[2] + mt.c1[2] * in) * w);
-        lit |= o.argb & 0xffffff;
+        lit |= o.argb & 0xfcfcfc;
         if (s.mode == DCM_PANORAMA) {
             const float c = 0.70710678f * turn, x = c * (r[0] - r[2]), z = c * (r[0] + r[2]), p = x - z, q = x + z;
             const float u = p >= 0 && q >= 0 ? z / x : p < 0 && q >= 0 ? 2 - x / z : p < 0 ? 4 + z / x : 6 - x / z;
