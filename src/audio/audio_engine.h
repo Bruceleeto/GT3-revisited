@@ -102,6 +102,10 @@ public:
     // sequenced music are read again when next used. What plays now plays on; a playing
     // sequence keeps its banks until the next one starts.
     void forget_disc_music();
+    // The sequenced music stopped and its banks let go (the Dreamcast's sound RAM, for a race's); read again when next asked for.
+    void drop_sequences();
+    // Whether a stream ("bgm/<file>") can be played.
+    static bool has_stream(Vfs& vfs, const std::string& path);
     // The game's BGM layer (ids, restart rules). Shared
     // by menus, race and presentations so "play if different" sees one state.
     bgm::Player& bgm() { return bgm_; }

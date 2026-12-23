@@ -1,3 +1,6 @@
 [submodule "third_party/sh4zam"]
 	path = third_party/sh4zam
 	url = https://github.com/gyrovorbis/sh4zam.git
+[submodule "third_party/aicaflow"]
+	path = third_party/aicaflow
+	url = https://github.com/dfchil/AICAflow.git

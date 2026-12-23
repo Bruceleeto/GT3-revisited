@@ -606,6 +606,7 @@ void App::set_mod_enabled(const std::string& id, bool enabled) {
 
 void App::measure_disc_music() {
     if (!vfs_ || !audio_) return;
+    if (platform::dc_paths()) return; // (as loud as they are)
     if (benchmark_ && benchmark_->config().music_mode != benchmark::MusicMode::Inherit) return;
     std::vector<race::MusicLibrary::StreamOpener> songs;
     std::string names;

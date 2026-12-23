@@ -22,7 +22,7 @@
 #   DISC=<iso>         disc image for `make run` (default: the .iso in disc/)
 #   V=1                show full command lines
 #
-# Needs: the sh4zam submodule (git submodule update --init), a C++20 compiler, Python 3, and SDL3 (3.4 or later) and zlib
+# Needs: the submodules (git submodule update --init: sh4zam, AICAflow), a C++20 compiler, Python 3, and SDL3 (3.4 or later) and zlib
 # development files, 32-bit (i386).
 #
 
@@ -80,12 +80,16 @@ CXXFLAGS := -std=c++20 $(ARCH) $(OPT) -Wall -Wextra -Wno-unused-parameter -MMD -
 LDLIBS   := $(DEPS_LIBS) -lm -pthread
 
 # The Dreamcast: kos-c++ adds KOS's flags, includes and (when linking) libraries. KOS's libstdc++
+# (AICAflow, the sound chip's driver, builds itself: third_party/aicaflow)
 # leaves out std::snprintf and std::strtoull without the two C99 switches. LTO stays off.
+AFX     := third_party/aicaflow/driver
+AFX_LIB := $(AFX)/sh4/libaicaflow_host.a
+AFX_INC := $(addprefix -isystem $(AFX)/,sh4/include include format/include)
 ifeq ($(PLATFORM),dc)
   override CXX := kos-c++
   ARCH     :=
   CPPFLAGS := -D_GLIBCXX_USE_C99_STDIO=1 -D_GLIBCXX_USE_C99_STDLIB=1 -DGT3R_BUILD_CONFIG='"$(CONFIG)"' -DGT3R_GLES=1 \
-    -Isrc -I$(GEN) -isystem build/dc/sdlinc -isystem third_party/khronos -isystem third_party/stb -isystem third_party/sh4zam/include
+    -Isrc -I$(GEN) -isystem build/dc/sdlinc -isystem third_party/khronos -isystem third_party/stb -isystem third_party/sh4zam/include $(AFX_INC)
   CXXFLAGS := -std=gnu++23 $(OPT) -fno-lto -ffunction-sections -fdata-sections -Wall -Wno-unused-parameter -Wno-format -Wno-sign-compare -MMD -MP
   LDLIBS   := -fno-lto -Wl,--gc-sections -Wl,-Map,$(BUILD)/gt3r.map -lz -lpthread -lm
 endif
@@ -114,6 +118,8 @@ DC_LIB_SRC := $(filter-out src/base/log_file.cpp src/formats/ps_adpcm.cpp,$(sort
   src/race/exact_car.cpp src/race/exact_demo.cpp src/race/exact_field.cpp src/race/exact_setup.cpp \
   src/race/field.cpp src/race/interp.cpp src/race/net_race.cpp
 DC_SRC := $(sort $(wildcard src/platform/dc/*.cpp))
+DC_SOUND := $(addprefix src/platform/dc/,dc_audio_engine.cpp dc_sound.cpp dc_voices.cpp) # (not in make dcsim)
+DC_PC_AUDIO := src/audio/audio_engine.cpp src/audio/voice_mixer.cpp src/audio/spu_reverb.cpp # (DC_SOUND's in their place)
 # The game for the Dreamcast: the app and the whole engine, SDL3's headers (the host's) with the functions it uses
 # written on KOS (src/platform/dc/sdl_*.cpp). The race test (main_dc.cpp) stays for make dcsim.
 # The PC's own screens and services, not the game's: left out of the Dreamcast build (src/platform/dc/dc_pc_stubs.cpp stands
@@ -132,7 +138,7 @@ DC_PC_ONLY += $(addprefix src/,vfs/mod_archive.cpp vfs/mod_manifest.cpp vfs/mod_
   formats/course/layout_glb.cpp formats/course/road_glb.cpp formats/course/course_native.cpp formats/texture_pack.cpp \
   formats/pcsx2_textures.cpp race/custom_music.cpp audio/music_file.cpp audio/vorbis_decoder.cpp race/custom_paints.cpp \
   race/livery_template.cpp)
-DC_GAME_SRC := $(filter-out src/platform/dcsim/% src/app/main.cpp $(DC_PC_ONLY),$(ENGINE) $(APP))
+DC_GAME_SRC := $(filter-out src/platform/dcsim/% src/app/main.cpp $(DC_PC_ONLY) $(DC_PC_AUDIO),$(ENGINE) $(APP))
 DC_GAME_OWN := $(filter-out src/platform/dc/main_dc.cpp,$(DC_SRC)) src/app/main.cpp \
   src/app/screen_gt3menu.cpp src/app/screen_movies.cpp # (main: KOS asks after the archive; the screens: only their registration names
 # them, so the linker would leave them in it)
@@ -207,9 +213,12 @@ $(DC_LIB): $(DC_LIB_OBJ)
 	$(Q)rm -f $@
 	$(Q)$(KOS_AR) rcs $@ $^
 
-$(DC_ELF): $(DC_OBJ) $(DC_LIB)
+$(AFX_LIB): FORCE
+	$(Q)$(MAKE) --no-print-directory -s -C $(AFX)/sh4
+
+$(DC_ELF): $(DC_OBJ) $(DC_LIB) $(AFX_LIB)
 	$(call say,LINK,$@)
-	$(Q)$(CXX) $(OPT) -o $@ $(DC_OBJ) $(DC_LIB) $(LDLIBS)
+	$(Q)$(CXX) $(OPT) -o $@ $(DC_OBJ) $(DC_LIB) $(AFX_LIB) $(LDLIBS)
 
 # make dcsim: the Dreamcast's program and sources built for this PC, malloc and new on KOS's allocator
 # (src/platform/dcsim/dcsim.c) in what the Dreamcast's RAM leaves after gt3r.elf: so make dc first.
@@ -225,7 +234,7 @@ $(SIM)/dcsim.o: src/platform/dcsim/dcsim.c src/platform/dcsim/mallocr.inc gt3r.e
 	$(call say,CC,$<)
 	$(Q)mkdir -p $(dir $@)
 	$(Q)$(CC) $(ARCH) -O2 -g -fno-pie -DDCSIM_HEAP_START=0x$(SIM_END)u -c -o $@ $<
-$(SIM)/gt3r: $(call obj,$(filter-out src/platform/dc/dc_render.cpp,$(DC_SRC))) $(SIM)/dcsim.o $(SIM_LIB)
+$(SIM)/gt3r: $(call obj,$(filter-out src/platform/dc/dc_render.cpp $(DC_SOUND),$(DC_SRC))) $(SIM)/dcsim.o $(SIM_LIB)
 	$(call say,LINK,$@)
 	$(Q)$(CXX) $(ARCH) -no-pie -static-libstdc++ -static-libgcc -o $@ $^ $(SIM_WRAP) -lz -lm -pthread
 

@@ -1,7 +1,6 @@
 #include "menu/flow/menu_sound.h"
 
-#include "platform/dc_mimic.h"
-
+#include "audio/sound_banks.h"
 #include "audio/voice_mixer.h"
 #include "base/log.h"
 #include "formats/sound/spu.h"
@@ -14,15 +13,13 @@ namespace gt3r::menu::flow {
 bool MenuSounds::load(const Vfs& vfs) {
     effects_.clear();
     banks_.clear();
-    if (platform::dc_paths()) return false; // (no sound on the Dreamcast yet)
     auto inf = vfs.read("sound/se.inf");
     if (!inf) return false;
     try {
         for (sound::SoundEffect& e : sound::parse_se_index(*inf)) {
             if (!banks_.count(e.bank)) {
                 std::shared_ptr<sound::InstBank> bank;
-                if (const char* path = sound::se_bank_path(e.bank))
-                    if (auto data = vfs.read(path)) bank = std::make_shared<sound::InstBank>(sound::InstBank::parse(*data));
+                if (const char* path = sound::se_bank_path(e.bank)) bank = sound::load_inst_bank(vfs, path);
                 banks_[e.bank] = bank;
             }
             if (banks_[e.bank]) effects_[e.name] = e;

@@ -1,5 +1,6 @@
 #include "audio/engine_sound.h"
 
+#include "audio/sound_banks.h"
 #include "base/file.h"
 #include "base/log.h"
 #include "vfs/vfs.h"
@@ -17,9 +18,8 @@ namespace {
 std::shared_ptr<const sound::EngineBank> load_bank(const Vfs& vfs, const std::string& path, EngineBanks* banks) {
     if (banks)
         if (auto it = banks->find(path); it != banks->end()) return it->second;
-    std::optional<Bytes> bytes = vfs.read(path);
-    if (!bytes) return nullptr;
-    std::shared_ptr<const sound::EngineBank> b = std::make_shared<const sound::EngineBank>(sound::EngineBank::parse(*bytes));
+    std::shared_ptr<const sound::EngineBank> b = sound::load_engine_bank(vfs, path);
+    if (!b) return nullptr;
     if (banks) (*banks)[path] = b;
     return b;
 }

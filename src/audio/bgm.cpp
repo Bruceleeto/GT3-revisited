@@ -77,7 +77,7 @@ bool Player::play(AudioEngine& audio, Vfs& vfs, int id, int index, bool loop, fl
     int i = index & 0xFFF;
     if (index < 0 || i >= int(g.size())) i = int(std::uniform_int_distribution<size_t>(0, g.size() - 1)(rng_));
     std::string path = std::string((index >= 0 && (index & kIntro)) ? "bgm/i_" : "bgm/") + g[size_t(i)].file;
-    if (!vfs.exists(path)) {
+    if (!AudioEngine::has_stream(vfs, path)) {
         // A missing stream: the game plays sound effect 4 ("disable") instead.
         LOG_WARN("bgm: %s not found", path.c_str());
         audio.stop_music();

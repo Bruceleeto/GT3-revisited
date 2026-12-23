@@ -1,5 +1,6 @@
 // The Dreamcast build has no mods, texture packs, custom paints or the player's own music (Makefile DC_PC_ONLY): what
 // the game still names of them is here, finding none.
+#include "audio/audio_engine.h"
 #include "audio/music_file.h"
 #include "formats/course/course_glb.h"
 #include "formats/course/road_glb.h"
@@ -44,6 +45,7 @@ std::string downloaded_livery_id(const std::string&) { return {}; }
 
 MusicFileType music_file_type(std::string_view) { return {}; }
 std::unique_ptr<MusicStream> open_music_file(const std::string&, bool) { return nullptr; }
+std::unique_ptr<MusicStream> open_ads_music(AdsStream::ReadFn) { return nullptr; }
 std::unique_ptr<MusicStream> open_music_reader(u64, MusicReadFn, MusicFileType, bool) { return nullptr; }
 
 namespace race {

@@ -153,6 +153,7 @@ void RaceScreen::start(App& app, const Replay* replay) {
         error_ = "The time trial needs the 3D renderer (GPU unavailable)";
         return;
     }
+    if (platform::dc_paths()) app.audio().drop_sequences(); // (its sound RAM is the race's)
     fit_car_database(app, replay);
     const CourseEntry& ce = courses_[size_t(course_sel_)];
     const CarEntry& ca = cars_[size_t(car_sel_)];

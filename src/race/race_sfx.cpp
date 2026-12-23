@@ -1,5 +1,6 @@
 #include "race/race_sfx.h"
 
+#include "audio/sound_banks.h"
 #include "base/log.h"
 #include "formats/sound/spu.h"
 #include "vfs/vfs.h"
@@ -16,12 +17,10 @@ bool RaceSfx::load(const Vfs& vfs) {
     for (u8 b = 0; b < 4; ++b) { // (bank 3: the later discs' pod effects)
         std::shared_ptr<sound::InstBank> bank;
         if (const char* path = sound::se_bank_path(b))
-            if (std::optional<Bytes> bytes = vfs.read(path)) {
-                try {
-                    bank = std::make_shared<sound::InstBank>(sound::InstBank::parse(*bytes));
-                } catch (const std::exception& e) {
-                    LOG_WARN("Race sfx: %s: %s", path, e.what());
-                }
+            try {
+                bank = sound::load_inst_bank(vfs, path);
+            } catch (const std::exception& e) {
+                LOG_WARN("Race sfx: %s: %s", path, e.what());
             }
         banks_.push_back(bank);
     }

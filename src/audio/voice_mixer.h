@@ -63,6 +63,11 @@ struct VoiceParams {
     VoiceBus bus = VoiceBus::Effects;
 };
 
+#if defined(_arch_dreamcast) || defined(GT3R_AICA) // the AICA's own channels play the voices
+} // namespace gt3r
+#include "platform/dc/dc_voices.h"
+namespace gt3r {
+#else
 class VoiceMixer {
 public:
     // The SPU2 has 2 cores x 24 voices; the game's allocator hands out only
@@ -239,5 +244,6 @@ private:
     std::function<void()> hook_;
     u32 samples_per_tick_ = 0, until_tick_ = 0;
 };
+#endif
 
 } // namespace gt3r
