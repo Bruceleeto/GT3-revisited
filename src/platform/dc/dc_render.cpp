@@ -156,7 +156,8 @@ struct dc_course {
     dcm_material* mat;
     uint8_t* vis; // its Vls0, null: none
     uint32_t vis_size;
-    Set set[DCM_SETS];
+    Set set[DCM_SETS * DCM_LEVELS]; // (a course has the first DCM_SETS)
+    int level[DCM_LEVELS];          // the model drawn for each level: a nearer one when some of its textures found no VRAM
 };
 
 extern "C" void dc_render_setup(void) {
@@ -367,7 +368,8 @@ static dc_course* load(const char* path, bool car) {
         c->vis_size = h.vis;
     }
     c->nprobes = int(h.nprobes), c->nmats = int(h.nmats);
-    for (Set& d : c->set) {
+    for (int k = 0; k < DCM_SETS * (car ? DCM_LEVELS : 1); ++k) {
+        Set& d = c->set[k];
         if (!read_all(f, &d.n, sizeof d.n)) goto fail;
         d.g = static_cast<dcm_group*>(std::malloc(sizeof(dcm_group) * d.n.ngroups + 1));
         d.s = static_cast<dcm_strip*>(std::malloc(sizeof(dcm_strip) * d.n.nstrips + 1));
@@ -415,6 +417,12 @@ static dc_course* load(const char* path, bool car) {
                 d.lists[gi] |= uint8_t(1u << (fl & DCM_STRIP_BLEND ? TR : fl & DCM_STRIP_ALPHA_TEST ? PT : OP));
             }
         if (car && !make_blocks(d)) goto fail;
+    }
+    for (int k = 1; car && k < DCM_LEVELS; ++k) {
+        c->level[k] = k;
+        for (const Set* d = c->set + k * DCM_SETS; d < c->set + (k + 1) * DCM_SETS; ++d)
+            for (uint32_t si = 0; si < d->n.nstrips; ++si)
+                if (const int t = d->s[si].tex; t >= 0 && t < c->ntex && !c->tex[t].vram) c->level[k] = c->level[k - 1];
     }
     std::fclose(f);
     return c;
@@ -1162,12 +1170,13 @@ void find_maps(const float at[3], Look& k) {
 
 void draw_car(const dc_placed& p, int list) {
     const dc_course* c = p.model;
+    const Set* const sets = c->set + c->level[p.level] * DCM_SETS;
     float m[12];
     if (list == TR && W.env && p.nshadow >= 0) { // its shadows, before it: flat on the road, 2 cm up and 2 % nearer the eye (CarVisual::add_items)
         PERF_MARK(PM_SHADOWS);
         const float* g = p.ground;
         auto shadow = [&](int set, float sx, float sz, float strength) {
-            if (!c->set[set].n.ngroups || strength <= 0.01f) return;
+            if (!sets[set].n.ngroups || strength <= 0.01f) return;
             float f[12]; // x + sx y, 0, z + sz y on the ground
             for (int r = 0; r < 3; ++r) {
                 const float* a = g + r * 4;
@@ -1178,7 +1187,7 @@ void draw_car(const dc_placed& p, int list) {
             Look k{};
             for (int j = 0; j < 3; ++j) k.shade[j] = W.env->shadow_rgb[j] * 255;
             k.shade[3] = strength;
-            draw_points(c, c->set[set], m, list, k);
+            draw_points(c, sets[set], m, list, k);
         };
         for (int i = 0; i < p.nshadow; ++i) shadow(DCM_SHADOW, p.shadow[i][0], p.shadow[i][1], p.shadow[i][2]);
         if (W.env->shadow_alpha > 0) shadow(DCM_CONTACT, 0, 0, W.env->shadow_alpha);
@@ -1186,20 +1195,20 @@ void draw_car(const dc_placed& p, int list) {
     Look maps{};
     const float at[3] = {p.body[3], p.body[7], p.body[11]};
     if (list == TR && W.env && W.env->reflection > 0 && p.reflection > 0) find_maps(at, maps);
-    auto part = [&](int set, const float* where) {
-        if (!(c->set[set].any >> list & 1)) return;
+    auto part = [&](const Set& d, const float* where) {
+        if (!(d.any >> list & 1)) return;
         to_camera(where, m);
         Look k = look_of(where, &p.lights);
         for (int q = 0; q < 2; ++q) k.map[q] = maps.map[q], k.map_share[q] = maps.map_share[q];
         k.lamp = p.lamp, k.reflection = p.reflection;
-        draw_points(c, c->set[set], m, list, k);
+        draw_points(c, d, m, list, k);
     };
-    part(DCM_WORLD, p.body);
+    part(sets[DCM_WORLD], p.body);
     const float ds = depth_scale;
     depth_scale = ds * (1 + 2 * kNearer); // (on the body's own, in any list)
-    part(p.braking ? DCM_LAMPS_ON : DCM_LAMPS_OFF, p.body);
+    part(sets[p.braking ? DCM_LAMPS_ON : DCM_LAMPS_OFF], p.body);
     depth_scale = ds;
-    for (int i = 0; i < 4; ++i) part(DCM_BRAKE + i, p.hub[i]), part(DCM_WHEEL + i, p.wheel[i]), part(DCM_BAND + i, p.band[i]);
+    for (int i = 0; i < 4; ++i) part(c->set[DCM_BRAKE + i], p.hub[i]), part(sets[DCM_WHEEL + i], p.wheel[i]), part(sets[DCM_BAND + i], p.band[i]);
 }
 
 } // namespace

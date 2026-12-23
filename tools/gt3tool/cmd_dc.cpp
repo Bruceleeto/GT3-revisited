@@ -1,7 +1,7 @@
 // The Dreamcast's assets (make assets):
 //
 //   dc-cars <outdir> [model...]   cars (cars/day/<model>, every one when none is named) the same way, to <outdir>/<model>.dcm:
-//                                 LOD 0 with its wheels, brakes and shadows, lit as it is drawn
+//                                 each LOD with its wheels, brakes and shadows, lit as it is drawn
 //   dc-course <label> <out.dcm>   a course as the Dreamcast draws it (src/platform/dc/dcm.h): its scenery, backdrop and
 //                                 sky as strips in cull groups, its textures through KOS's pvrtex (VQ, mipmaps when
 //                                 square) at 8..256 px, cached by content in tex/ beside the out folder (pc/dc/tex)
@@ -60,6 +60,8 @@ struct Out {
     std::string tex_dir; // pvrtex's .dt files, by content
     std::vector<dcm_texture> tex;
     std::vector<std::string> dt; // each texture's .dt
+    struct Texels { int format; std::vector<u32> px; };
+    std::vector<Texels> texels;  // a car's: what each was made from (alike)
     std::vector<std::pair<std::string, std::string>> todo; // pngs to convert with their pvrtex options
     struct Set {
         std::vector<dcm_group> groups;
@@ -67,17 +69,42 @@ struct Out {
         std::vector<dcm_vert> verts;
         std::vector<std::array<s8, 4>> normals; // one a vertex
         bool lit = false;                       // some strip needs them
-    } sets[DCM_SETS];
+    } sets[DCM_SETS * DCM_LEVELS]; // (a course has the first DCM_SETS)
     std::vector<dcm_probe> probes;
     std::vector<dcm_material> mats;
     Bytes vis; // padded to 4 bytes
 };
 
+// The texture of `out` that `px` (w x h) is but for its size, as GT3's far models of a car have their own small copies of
+// the near one's: the like of it at least as large; -1 none.
+int alike(const Out& out, const dcm_texture& d, int format, const std::vector<u32>& px, int level) {
+    int found = -1;
+    double least = level > 1 ? 24.0 * 24.0 : 14.0 * 14.0; // (the mean square of the difference, 0..255: more for the farthest)
+    for (size_t t = 0; t < out.texels.size(); ++t) {
+        const dcm_texture& o = out.tex[t];
+        if (out.texels[t].format != format || o.clamp != d.clamp || o.w < d.w || u32(o.w) * d.h != u32(o.h) * d.w) continue;
+        const u32 k = o.w / d.w;
+        double sum = 0;
+        for (u32 y = 0; y < d.h; ++y)
+            for (u32 x = 0; x < d.w; ++x)
+                for (int c = 0; c < 32; c += 8) {
+                    u32 mean = 0;
+                    for (u32 j = 0; j < k * k; ++j) mean += out.texels[t].px[size_t(y * k + j / k) * o.w + x * k + j % k] >> c & 255;
+                    const double e = double(mean) / (k * k) - double(px[size_t(y) * d.w + x] >> c & 255);
+                    sum += e * e;
+                }
+        sum /= 4.0 * d.w * d.h;
+        if (sum < least) least = sum, found = int(t);
+    }
+    return found;
+}
+
 // A model texture as the Dreamcast's: resampled to a power of two (nearest texel), its alpha as its strips use it
 // (`format`: opaque, cut out below alpha `cut`, blended; added: black where cut out), to pvrtex unless a .dt of the same texels is
 // there, its colours x `gain`. Its index: one there already when it is the same.
 enum { kOpaque, kCutOut, kNet, kBlended, kAdded }; // (kNet: cut out at its full size, its smaller levels see-through)
-int add_texture(Out& out, const scene::Texture& t, int format, u32 cut = 128, const std::array<float, 3>& gain = {1, 1, 1}) {
+int add_texture(Out& out, const scene::Texture& t, int format, u32 cut = 128, const std::array<float, 3>& gain = {1, 1, 1},
+                int level = 0) { // (`level`: the car's model it is for, 0 the near one)
     dcm_texture d{};
     d.w = u16(pow2_in(t.width)), d.h = u16(pow2_in(t.height));
     d.clamp = u8((t.clamp_u ? 1 : 0) | (t.clamp_v ? 2 : 0));
@@ -146,6 +173,8 @@ int add_texture(Out& out, const scene::Texture& t, int format, u32 cut = 128, co
     const std::string dt = out.tex_dir + "/" + name + ".dt";
     for (size_t t = 0; t < out.tex.size(); ++t)
         if (out.dt[t] == dt && out.tex[t].clamp == d.clamp) return int(t);
+    if (level)
+        if (const int t = alike(out, d, format, px, level); t >= 0) return t;
     if (!std::filesystem::exists(dt)) {
         const std::string png = out.tex_dir + "/" + name + ".png";
         for (size_t k = 0; k < levels.size(); ++k)
@@ -154,6 +183,7 @@ int add_texture(Out& out, const scene::Texture& t, int format, u32 cut = 128, co
     }
     out.tex.push_back(d);
     out.dt.push_back(dt);
+    out.texels.push_back({format, std::move(px)});
     return int(out.tex.size()) - 1;
 }
 
@@ -375,7 +405,7 @@ void add_set(Out& out, int set, const scene::Model& m, const render::ItemLights*
         }
     std::vector<int> index(m.textures.size(), -1);
     for (size_t t = 0; t < m.textures.size(); ++t)
-        if (need[t] >= 0) index[t] = add_texture(out, m.textures[t], need[t], cut[t], gain[t]);
+        if (need[t] >= 0) index[t] = add_texture(out, m.textures[t], need[t], cut[t], gain[t], set / DCM_SETS);
 
     Out::Set& s = out.sets[set];
     for (const scene::Mesh& mesh : m.meshes) {
@@ -416,7 +446,7 @@ void add_set(Out& out, int set, const scene::Model& m, const render::ItemLights*
             if (!drawn(p)) continue;
             int mode = mode_of(p, !lights);
             u8 flags = strip_flags(p, mode, p.texture >= 0 && size_t(p.texture) < screen.size() ? screen[size_t(p.texture)] : NO_SCREEN);
-            if (set == DCM_SHADOW || set == DCM_CONTACT) mode = DCM_SHADE, flags = DCM_STRIP_BLEND;
+            if (set % DCM_SETS == DCM_SHADOW || set % DCM_SETS == DCM_CONTACT) mode = DCM_SHADE, flags = DCM_STRIP_BLEND;
             weight.clear();
             if (flags & DCM_STRIP_SUM) weight = pass_weights(m, mesh, p, mode, under);
             const bool baked = lights && mode == DCM_LIT; // (its colours made here: put)
@@ -470,7 +500,7 @@ void add_set(Out& out, int set, const scene::Model& m, const render::ItemLights*
 }
 
 // The .dcm of `out`, its textures' .dt files converted.
-bool write_dcm(Out& out, const std::string& name, const std::string& path) {
+bool write_dcm(Out& out, const std::string& name, const std::string& path, bool car = false) {
     Bytes file;
     auto put = [&](const void* p, size_t n) {
         const u8* b = static_cast<const u8*>(p);
@@ -493,7 +523,8 @@ bool write_dcm(Out& out, const std::string& name, const std::string& path) {
     put(out.mats.data(), out.mats.size() * sizeof(dcm_material));
     put(out.vis.data(), out.vis.size());
     size_t strips = 0, verts = 0;
-    for (const Out::Set& s : out.sets) {
+    for (int k = 0; k < DCM_SETS * (car ? DCM_LEVELS : 1); ++k) {
+        const Out::Set& s = out.sets[k];
         const dcm_set n{u32(s.groups.size()), u32(s.strips.size()), u32(s.verts.size()), s.lit};
         put(&n, sizeof n);
         put(s.groups.data(), s.groups.size() * sizeof(dcm_group));
@@ -755,53 +786,60 @@ int cmd_dc_cars(Disc& disc, const Args& a) {
         Out out;
         out.tex_dir = (dir.parent_path() / "tex").string();
         std::filesystem::create_directories(out.tex_dir);
-        CarModelOptions o; // the race's LOD 0 (race_scene.cpp CarVisual)
-        o.lod = 0;
+        CarModelOptions o; // the race's (race_scene.cpp CarVisual)
         o.wheels = true;
         o.effects = true; // (its shadows)
         const WheelSpec ws = wheel_spec_from_database(db, model).value_or(WheelSpec{});
         o.wheel_spec = ws;
         try {
-            scene::Model lit; // the body on its brakes
-            o.brake_body = &lit;
-            const scene::Model car = load_car_model(*file, o, model);
-            auto part = [&](auto is) { return scene::extract(car, [&](const scene::Mesh& m) { return is(m.name); }); };
-            const auto is_body = [](const std::string& n) { return n.rfind("wheel_", 0) != 0 && n.rfind("node", 0) != 0; };
-            const scene::Model body = part(is_body), braking = scene::extract(lit, [&](const scene::Mesh& m) { return is_body(m.name); });
-            if (braking.meshes.empty()) {
-                add_set(out, DCM_WORLD, body);
-            } else {
-                add_set(out, DCM_WORLD, shared_with(body, braking, true));
-                add_set(out, DCM_LAMPS_OFF, shared_with(body, braking, false));
-                add_set(out, DCM_LAMPS_ON, shared_with(braking, body, false));
-            }
-            add_set(out, DCM_SHADOW, part([](const std::string& n) { return n == "node1"; }));
-            add_set(out, DCM_CONTACT, part([](const std::string& n) { return n == "node6"; }));
-            const CarFile f = CarFile::parse(*file);
-            const std::array<BrakeRecord, 2> brake = parse_brake_records(f.info);
-            float shine = 8; // (GTTR +0x18)
-            if (f.tire.size() >= 0x1C) std::memcpy(&shine, f.tire.data() + 0x18, 4);
-            for (int i = 0; i < 4; ++i) { // each about its hub, as CarVisual has them
-                static const char* const names[4] = {"wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr"};
-                const int axle = i >> 1;
-                const std::string n = names[i];
-                const float c[3] = {(i & 1 ? 0.5f : -0.5f) * ws.track[axle], ws.radius[axle], (axle ? 0.5f : -0.5f) * ws.wheelbase};
-                auto hub = [&](scene::Model m) {
-                    for (scene::Mesh& mesh : m.meshes)
-                        for (scene::Vertex& v : mesh.vertices)
-                            for (int k = 0; k < 3; ++k) v.pos[k] -= c[k];
-                    return m;
-                };
-                add_set(out, DCM_WHEEL + i, hub(part([&](const std::string& s) { return s == n || s == n + "_tyre"; })));
-                add_set(out, DCM_BAND + i, hub(part([&](const std::string& s) { return s == n + "_band"; })));
-                if (brakes) add_set(out, DCM_BRAKE + i, build_brake_parts(*brakes, brake[size_t(axle)], (i & 1) != 0, shine));
+            for (int level = 0; level < DCM_LEVELS; ++level) { // GT3's LODs
+                const int at = level * DCM_SETS;
+                o.lod = level;
+                scene::Model lit; // the body on its brakes
+                o.brake_body = &lit;
+                const auto is_body = [](const std::string& n) { return n.rfind("wheel_", 0) != 0 && n.rfind("node", 0) != 0; };
+                scene::Model car = load_car_model(*file, o, model);
+                if (level && std::none_of(car.meshes.begin(), car.meshes.end(), [&](const scene::Mesh& m) { return is_body(m.name); })) {
+                    o.lod = level - 1, lit = {}; // (three cars' far model has no body: the middle one stays)
+                    car = load_car_model(*file, o, model);
+                }
+                auto part = [&](auto is) { return scene::extract(car, [&](const scene::Mesh& m) { return is(m.name); }); };
+                const scene::Model body = part(is_body), braking = scene::extract(lit, [&](const scene::Mesh& m) { return is_body(m.name); });
+                if (braking.meshes.empty()) {
+                    add_set(out, at + DCM_WORLD, body);
+                } else {
+                    add_set(out, at + DCM_WORLD, shared_with(body, braking, true));
+                    add_set(out, at + DCM_LAMPS_OFF, shared_with(body, braking, false));
+                    add_set(out, at + DCM_LAMPS_ON, shared_with(braking, body, false));
+                }
+                add_set(out, at + DCM_SHADOW, part([](const std::string& n) { return n == "node1"; }));
+                add_set(out, at + DCM_CONTACT, part([](const std::string& n) { return n == "node6"; }));
+                const CarFile f = CarFile::parse(*file);
+                const std::array<BrakeRecord, 2> brake = parse_brake_records(f.info);
+                float shine = 8; // (GTTR +0x18)
+                if (f.tire.size() >= 0x1C) std::memcpy(&shine, f.tire.data() + 0x18, 4);
+                for (int i = 0; i < 4; ++i) { // each about its hub, as CarVisual has them
+                    static const char* const names[4] = {"wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr"};
+                    const int axle = i >> 1;
+                    const std::string n = names[i];
+                    const float c[3] = {(i & 1 ? 0.5f : -0.5f) * ws.track[axle], ws.radius[axle], (axle ? 0.5f : -0.5f) * ws.wheelbase};
+                    auto hub = [&](scene::Model m) {
+                        for (scene::Mesh& mesh : m.meshes)
+                            for (scene::Vertex& v : mesh.vertices)
+                                for (int k = 0; k < 3; ++k) v.pos[k] -= c[k];
+                        return m;
+                    };
+                    add_set(out, at + DCM_WHEEL + i, hub(part([&](const std::string& s) { return s == n || s == n + "_tyre"; })));
+                    add_set(out, at + DCM_BAND + i, hub(part([&](const std::string& s) { return s == n + "_band"; })));
+                    if (brakes && !level) add_set(out, DCM_BRAKE + i, build_brake_parts(*brakes, brake[size_t(axle)], (i & 1) != 0, shine));
+                }
             }
         } catch (const std::exception& e) {
             std::fprintf(stderr, "%s: %s\n", model.c_str(), e.what());
             continue;
         }
         todo.insert(todo.end(), out.todo.begin(), out.todo.end());
-        out.todo.clear();
+        out.todo.clear(), out.texels.clear();
         cars.emplace_back(model, std::move(out));
     }
     Out all; // (pvrtex once for every car's new textures)
@@ -809,7 +847,7 @@ int cmd_dc_cars(Disc& disc, const Args& a) {
     all.todo = std::move(todo);
     if (!run_pvrtex(all)) std::fprintf(stderr, "pvrtex failed\n");
     int failed = 0;
-    for (auto& [model, out] : cars) failed += !write_dcm(out, model, (dir / (model + ".dcm")).string());
+    for (auto& [model, out] : cars) failed += !write_dcm(out, model, (dir / (model + ".dcm")).string(), true);
     std::printf("%zu cars converted, %d failed\n", cars.size() - size_t(failed), failed);
     return failed ? 1 : 0;
 }

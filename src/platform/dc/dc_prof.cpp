@@ -97,7 +97,7 @@ namespace {
 constexpr int INTERVAL = 30, HISTORY = 128; // frames
 constexpr int LINE = 12, GRAPH_X = 16, GRAPH_Y = 44, GRAPH_H = 64, RIGHT_X = 420, VALUE_X = 610;
 constexpr float PX_MS = GRAPH_H / 50.0f;
-constexpr unsigned VERTEX_K = 1024; // sdl_dc.cpp's vertex_buf_size
+constexpr unsigned VERTEX_K = 1408; // sdl_dc.cpp's vertex_buf_size
 constexpr uint32_t WHITE = 0xffffffff, GREY = 0xff9aa0b0, GREEN = 0xff40e060, YELLOW = 0xffffd040, RED = 0xffff5050,
                    BLUE = 0xff5080ff, PANEL = 0xb0101010;
 

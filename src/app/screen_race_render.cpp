@@ -10,6 +10,7 @@
 #include "platform/render_scale.h"
 #include "platform/dc_mimic.h"
 #include "platform/perf_mark.h"
+#include "platform/dc/dcm.h"
 #include "platform/race_view.h"
 #include "race/car_icon_camera.h"
 
@@ -955,6 +956,7 @@ void RaceScreen::write_shot_scene(App& app, float aspect, bool own_car, int hidd
     for (const platform::RaceViewCar& c : v.cars) {
         std::fprintf(out, "car %s %.9g %.9g %.9g %.9g %.9g %.9g %.9g\n", c.model.c_str(), c.pos[0], c.pos[1], c.pos[2],
                      c.quat[0], c.quat[1], c.quat[2], c.quat[3]);
+        std::fprintf(out, "level %d\n", c.at.level);
         words("at", c.at.body, offsetof(dc_placed, shadow) + sizeof c.at.shadow - offsetof(dc_placed, body));
     }
     std::fclose(out);
@@ -1041,13 +1043,17 @@ platform::RaceView RaceScreen::race_view(const SDL_FRect& rect, bool own_car, in
     constexpr float whole[3] = {1, 1, 1};
     if (own.count) lights(v.env.lights, own);
     else day_lights(v.env.lights, whole);
+    const float zoom = race::lens_zoom(render::perspective(v.fovy, v.aspect, 0.1f, 1000.0f));
     auto car = [&](const std::string& model, const sim::VehicleState& s, const sim::VehicleSetup& setup, size_t slot) {
         const sim::Quat& q = s.orientation;
         v.cars.push_back({model, {s.position.x, s.position.y, s.position.z}, {q.w, q.x, q.y, q.z}, {}});
         dc_placed& at = v.cars.back().at;
         place_car(at, s, setup);
         const size_t kept = item_lights_.size();
-        const CarLook look = car_look(s, slot == 0, slot);
+        CarLook look = car_look(s, slot == 0, slot);
+        set_car_lod(look, slot, ItemsView::Main, 0);
+        const float depth = v.view[6] * (v.eye[0] - s.position.x) + v.view[7] * (v.eye[1] - s.position.y) + v.view[8] * (v.eye[2] - s.position.z);
+        at.level = look.lod >= 0 ? look.lod : race::car_lod(race::car_size(depth, zoom), look.lod_size, DCM_LEVELS); // (CarVisual::level)
         if (look.lights) lights(at.lights, *look.lights);
         else day_lights(at.lights, look.light_scale);
         at.reflection = look.reflection, at.lamp = brake_lamps_.factor(slot), at.braking = brake_lamps_.now(slot);

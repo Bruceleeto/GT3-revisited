@@ -9,7 +9,8 @@
 //   materials[nmats]: dcm_material
 //   vis:             a course's Vls0 as on the disc (formats/course/visibility.h), vis bytes: the nodes in view from where
 //                    the camera is
-//   sets[DCM_SETS]:  dcm_set, then groups[ngroups], strips[nstrips], verts[nverts], and with `normals` int8_t[nverts][4]
+//   sets[DCM_SETS]:  (a car's: DCM_LEVELS times, GT3's models of it for near, middle and far, its brakes in the first alone)
+//                    dcm_set, then groups[ngroups], strips[nstrips], verts[nverts], and with `normals` int8_t[nverts][4]
 //                    (x y z in 1/127, 0)
 //
 // A strip is a PVR triangle strip: vertices n, n+1, n+2 make triangle n. A group is a run of strips from one mesh with its
@@ -29,6 +30,7 @@ enum {
     DCM_WHEEL, DCM_BRAKE = DCM_WHEEL + 4, DCM_BAND = DCM_BRAKE + 4,
     DCM_SHADOW = DCM_BAND + 4, DCM_CONTACT, DCM_LAMPS_OFF, DCM_LAMPS_ON, DCM_SETS
 };
+#define DCM_LEVELS 3
 
 typedef struct {
     uint32_t magic, ntex, nprobes, nmats, vis;

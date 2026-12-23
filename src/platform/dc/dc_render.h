@@ -46,6 +46,7 @@ typedef struct {
 // A car in the world. Matrices are row-major 3 x 4 (world = m x (p, 1)), rigid.
 typedef struct {
     const dc_course* model;
+    int level;               // which of its models: 0 near, 1 middle, 2 far (DCM_LEVELS)
     float body[12];
     float wheel[4][12], hub[4][12], band[4][12]; // spinning, steered alone, and neither
     float ground[12];                            // on the road under it: right, up, back, the point between the wheels

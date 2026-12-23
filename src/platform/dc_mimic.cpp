@@ -64,7 +64,7 @@ void dc_hold_drawn(const std::string& course, const std::vector<std::string>& ca
         const size_t extra = h.nprobes * sizeof(dcm_probe) + h.nmats * sizeof(dcm_material) + h.vis;
         bytes += extra + h.ntex * 20;
         ok = ok && !std::fseek(f, long(extra), SEEK_CUR);
-        for (int k = 0; ok && k < DCM_SETS; ++k) { // (dc_render.cpp's Set: groups, their grids and list bits, strips, 12-byte vertices, normals;
+        for (int k = 0; ok && k < DCM_SETS * (car ? DCM_LEVELS : 1); ++k) { // (dc_render.cpp's Set: groups, their grids and list bits, strips, 12-byte vertices, normals;
             // a car's: 6-byte corners and some 0.68 10-byte points each, its strips' blocks)
             dcm_set n;
             if (!(ok = std::fread(&n, sizeof n, 1, f) == 1)) break;
