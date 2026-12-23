@@ -81,7 +81,8 @@ LDLIBS   := $(DEPS_LIBS) -lm -pthread
 
 # The Dreamcast: kos-c++ adds KOS's flags, includes and (when linking) libraries. KOS's libstdc++
 # (AICAflow, the sound chip's driver, builds itself: third_party/aicaflow)
-# leaves out std::snprintf and std::strtoull without the two C99 switches. LTO stays off.
+# leaves out std::snprintf and std::strtoull without the two C99 switches. LTO is on but for the
+# files with loops in assembly (DC_ASM), which it would lose.
 AFX     := third_party/aicaflow/driver
 AFX_LIB := $(AFX)/sh4/libaicaflow_host.a
 AFX_INC := $(addprefix -isystem $(AFX)/,sh4/include include format/include)
@@ -90,8 +91,8 @@ ifeq ($(PLATFORM),dc)
   ARCH     :=
   CPPFLAGS := -D_GLIBCXX_USE_C99_STDIO=1 -D_GLIBCXX_USE_C99_STDLIB=1 -DGT3R_BUILD_CONFIG='"$(CONFIG)"' -DGT3R_GLES=1 \
     -Isrc -I$(GEN) -isystem build/dc/sdlinc -isystem third_party/khronos -isystem third_party/stb -isystem third_party/sh4zam/include $(AFX_INC)
-  CXXFLAGS := -std=gnu++23 $(OPT) -fno-lto -ffunction-sections -fdata-sections -Wall -Wno-unused-parameter -Wno-format -Wno-sign-compare -MMD -MP
-  LDLIBS   := -fno-lto -Wl,--gc-sections -Wl,-Map,$(BUILD)/gt3r.map -lz -lpthread -lm
+  CXXFLAGS := -std=gnu++23 $(OPT) -flto=4 -fno-fat-lto-objects -ffunction-sections -fdata-sections -Wall -Wno-unused-parameter -Wno-format -Wno-sign-compare -MMD -MP
+  LDLIBS   := -flto=4 -Wl,--gc-sections -Wl,-Map,$(BUILD)/gt3r.map -lz -lpthread -lm
 endif
 
 # ---- sources -----------------------------------------------------------------
@@ -214,7 +215,7 @@ $(DC_LIB): $(DC_LIB_OBJ)
 	$(Q)$(KOS_AR) rcs $@ $^
 
 $(AFX_LIB): FORCE
-	$(Q)$(MAKE) --no-print-directory -s -C $(AFX)/sh4
+	$(Q)$(MAKE) --no-print-directory -s -C $(AFX)/sh4 KOS_WRAPPER='kos-cc -fno-lto' # (GCC 17 crashes on stream.c with it)
 
 $(DC_ELF): $(DC_OBJ) $(DC_LIB) $(AFX_LIB)
 	$(call say,LINK,$@)
@@ -256,6 +257,8 @@ $(DIFF): $(DIFF_OBJ) $(ENGINE_OBJ)
 
 $(DIFF_OBJ): CPPFLAGS += -Itools/diffharness
 $(OBJ)/src/app/app.o: CPPFLAGS += -DGT3R_WINDOW_ICON
+DC_ASM := $(addprefix $(OBJ)/src/platform/dc/,dc_car.o dc_run.o)
+$(DC_ASM): CXXFLAGS += -fno-lto
 $(TEST_OBJ): CPPFLAGS += -DGT3R_SOURCE_DIR='"$(CURDIR)"'
 
 $(OBJ)/%.o: %.cpp | $(VERSION_H)
