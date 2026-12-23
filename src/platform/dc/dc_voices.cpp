@@ -26,7 +26,7 @@ u16 pitch_word(u32 p) {
     return u16((u32(top - 12) & 15) << 11 | (((p << 10) >> top) & 0x3FF));
 }
 
-constexpr u32 kFields = 1u << AFX_FIELD_PITCH | 1u << AFX_FIELD_DIRECT | 1u << AFX_FIELD_MIX;
+constexpr int kWet = 12; // the reverb's send at GT3's usual depth, 0x0FFF: the room is as loud as the PS2's
 
 // Milliseconds the PS2's envelope takes to die away once the key is up.
 float release_ms(u16 adsr2) {
@@ -74,6 +74,7 @@ VoiceId VoiceMixer::key_on(const VoiceParams& p) {
     v.off = false, v.dirty = true, v.tries = 0;
     v.bus = u8(p.bus), v.priority = p.priority;
     v.pitch = p.pitch, v.l = p.vol_l, v.r = p.vol_r;
+    v.reverb = p.reverb;
     v.adsr1 = p.adsr1, v.adsr2 = p.adsr2;
     v.start = p.start, v.data = p.data;
     v.age = ++clock_;
@@ -139,6 +140,14 @@ void VoiceMixer::set_bus_gain(VoiceBus bus, float gain) {
     for (Voice& x : voices_) x.dirty = true;
 }
 
+void VoiceMixer::set_reverb_depth(s16 l, s16) {
+    const int wet = l < 0x100 ? 0 : std::clamp(int(std::lround(kWet + 2.0f * log2_fast(float(l) / 0x0FFF))), 1, 15);
+    std::lock_guard lock(mutex_);
+    if (wet == wet_) return;
+    wet_ = wet;
+    for (Voice& x : voices_) x.dirty = x.dirty || x.reverb;
+}
+
 void VoiceMixer::set_tick_hook(std::function<void()> hook, u32 samples_per_tick) {
     std::lock_guard lock(hook_mutex_);
     hook_ = std::move(hook);
@@ -151,7 +160,7 @@ void VoiceMixer::send(Voice& v) {
     const dc_sound::Sample* s = nullptr;
     dc_sound::flow_of(*v.data, v.start, v.adsr1, v.adsr2, &s);
     if (!s) return;
-    u16 now[3] = {pitch_word(u32(v.pitch) * s->rate >> 12), 0x0F00, 0xFF24};
+    u16 now[4] = {pitch_word(u32(v.pitch) * s->rate >> 12), u16(v.reverb ? wet_ << 4 : 0), 0x0F00, 0xFF24};
     const float gain = master_ * gain_[v.bus] / 0x3FFF;
     const float l = float(std::abs(int(v.l))) * gain, r = float(std::abs(int(v.r))) * gain;
     if (const float loud = std::max(l, r); loud > 1e-4f) {
@@ -159,18 +168,18 @@ void VoiceMixer::send(Voice& v) {
         const float top = log2_fast(loud), low = log2_fast(std::max(std::min(l, r), 1e-6f));
         const int level = std::clamp(int(-16.055f * top + 0.5f), 0, 254);
         const int aside = std::min(int(2.007f * (top - low) + 0.5f), 15);
-        now[1] = u16(0x0F00 | (l > r ? 16 : 0) | aside);
-        now[2] = u16(level << 8 | 0x24);
+        now[2] = u16(0x0F00 | (l > r ? 16 : 0) | aside);
+        now[3] = u16(level << 8 | 0x24);
     }
     u32 mask = 0, n = 0;
-    u16 values[3];
-    constexpr int kField[3] = {AFX_FIELD_PITCH, AFX_FIELD_DIRECT, AFX_FIELD_MIX};
-    for (int i = 0; i < 3; ++i)
+    u16 values[4];
+    constexpr int kField[4] = {AFX_FIELD_PITCH, AFX_FIELD_DSP_SEND, AFX_FIELD_DIRECT, AFX_FIELD_MIX};
+    for (int i = 0; i < 4; ++i)
         if (now[i] != v.sent[i]) mask |= 1u << kField[i], values[n++] = now[i];
     if (mask) {
         const int e = afx_instance_patch(v.instance, 0, mask, values);
         if (e == -AFX_IPC_FULL || e == -AFX_BUSY) return; // (the next tick)
-        std::copy(now, now + 3, v.sent);
+        std::copy(now, now + 4, v.sent);
     }
     v.dirty = false;
 }
@@ -187,7 +196,7 @@ void VoiceMixer::tick(float ms) {
         std::lock_guard lock(hook_mutex_);
         if (hook_) {
             hook_wait_ = std::min(hook_wait_ + ms, 6 * hook_ms_); // (after a stall: not all of it at once)
-            for (; hook_wait_ >= hook_ms_; hook_wait_ -= hook_ms_) hook_();
+            for (; hook_wait_ >= hook_ms_ - 0.1f; hook_wait_ -= hook_ms_) hook_();
         }
     }
     std::lock_guard lock(mutex_);
@@ -213,7 +222,7 @@ void VoiceMixer::tick(float ms) {
             v.state = State::On;
             v.ends = s->loop == dc_sound::kNoLoop;
             v.left = float(s->frames) * 4096.0f / float(s->rate);
-            v.sent[0] = 0, v.sent[1] = 0x0F00, v.sent[2] = 0xFF24; // (as the flow starts it: silent)
+            v.sent[0] = v.sent[1] = 0, v.sent[2] = 0x0F00, v.sent[3] = 0xFF24; // (as the flow starts it: silent)
             send(v);
             break;
         }
@@ -231,7 +240,7 @@ void VoiceMixer::tick(float ms) {
                 break;
             }
             // Every other tick a voice, or at once when none of it went out yet.
-            if (v.dirty && (((u32(i) + ticks_) & 1) || v.sent[2] == 0xFF24)) send(v);
+            if (v.dirty && (((u32(i) + ticks_) & 1) || v.sent[3] == 0xFF24)) send(v);
             break;
         case State::Release:
             if ((v.left -= ms) <= 0) end(v);

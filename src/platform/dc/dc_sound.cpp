@@ -5,10 +5,11 @@
 #include "formats/dc/dc_sound.h"
 #include "platform/dc_mimic.h"
 
-#include <aicaflow/bank.h>
 extern "C" {
-#include <aicaflow/codec.h> // (without its own extern "C")
+#include <aicaflow/codec.h> // (without their own extern "C")
+#include <aicaflow/dsp.h>
 }
+#include <aicaflow/bank.h>
 #include <aicaflow/host.h>
 #include <aicaflow/stream.h>
 
@@ -318,13 +319,35 @@ VoiceMixer* g_mixer = nullptr;
 
 void voice_thread() {
     using clock = std::chrono::steady_clock;
-    clock::time_point last = clock::now();
+    // On the sequencer's own 60 a second, so that every note starts when it should.
+    constexpr std::chrono::microseconds kStep(16667);
+    clock::time_point next = clock::now();
     for (;;) {
-        usleep(15000);
+        next += kStep;
         const clock::time_point now = clock::now();
-        g_mixer->tick(std::chrono::duration<float, std::milli>(now - last).count());
-        last = now;
+        if (next > now) usleep(u32(std::chrono::duration_cast<std::chrono::milliseconds>(next - now).count() + 1) * 1000);
+        else if (now - next > 6 * kStep) next = now; // (after a stall: not all of it at once)
+        g_mixer->tick(1000.0f / 60.0f);
     }
+}
+
+// The PS2's reverb (GT3 always plays its Studio C): AICAflow's room, on the AICA's DSP.
+bool start_reverb() {
+    afx_dsp_program_t room;
+    int e = afx_dsp_program_room(&room, 26000, 8192, false, 512, false);
+    // Much louder than AICAflow makes it: twice the input, twice into each of the four combs, twice out.
+    if (!e) e = afx_dsp_program_coefficient(&room, 5, -8192);
+    if (!e) e = afx_dsp_program_coefficient(&room, 6, 16384);
+    for (int comb = 0; !e && comb < 4; ++comb) e = afx_dsp_program_coefficient(&room, u8(24 + comb * 12 + 6), 32760);
+    for (int side = 0; !e && side < 2; ++side) {
+        afx_dsp_step_t out{};
+        out.ysel = 1, out.zero = 1, out.shift = 1, out.ewt = 1, out.ewa = u8(side);
+        e = afx_dsp_program_step(&room, u8(76 + 5 * side), &out);
+    }
+    if (!e) e = retry([&] { return afx_dsp_scene_program(&room, sizeof(room)); });
+    if (!e) e = retry([&] { return afx_dsp_scene_returns(true); });
+    if (e) LOG_WARN("Sound: no reverb (%d)", e);
+    return !e;
 }
 
 } // namespace
@@ -421,6 +444,7 @@ bool start(VoiceMixer& mixer) {
         return false;
     }
     afx_asset_reserve(224); // (21 KB: a race's banks and flows)
+    if (start_reverb()) mixer.set_reverb_depth(0x0FFF, 0x0FFF);
     g_mixer = &mixer;
     g_on = true;
 #ifdef _arch_dreamcast

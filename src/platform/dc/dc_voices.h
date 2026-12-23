@@ -3,7 +3,7 @@
 // VoiceMixer (audio/voice_mixer.h) on the Dreamcast: each voice is an AICA channel, played by AICAflow
 // (third_party/aicaflow). The callers' changes go into a table; the sound thread (dc_sound.cpp) runs the sequencer's
 // tick and sends the changes on, 60 times a second. The PS2's envelopes are the AICA's nearest ones; a phase-inverted
-// side (the surround cue) plays as it is, and there is no reverb yet.
+// side (the surround cue) plays as it is; the reverb is one room on the AICA's DSP (dc_sound.cpp).
 
 #include <array>
 #include <functional>
@@ -34,6 +34,8 @@ public:
     float master_volume() const { return master_; }
     void set_bus_gain(VoiceBus bus, float gain);
     float bus_gain(VoiceBus bus) const { return gain_[size_t(bus)]; }
+    void set_reverb(int, s16 l, s16 r) { set_reverb_depth(l, r); }
+    void set_reverb_depth(s16 l, s16 r);
     void set_tick_hook(std::function<void()> hook, u32 samples_per_tick);
 
     // The PC's choices, which the AICA has no use for.
@@ -43,8 +45,6 @@ public:
     Interpolation interpolation() const { return Interpolation::Gaussian; }
     void set_voice_limit(int) {}
     int voice_limit() const { return kVoices; }
-    void set_reverb(int, s16, s16) {}
-    void set_reverb_depth(s16, s16) {}
     void mix(s16* out, size_t frames) { std::fill(out, out + 2 * frames, s16(0)); }
 
     // The sound thread's, `ms` after the last one.
@@ -56,11 +56,12 @@ private:
         u32 gen = 0;
         State state = State::Off;
         bool off = false;   // key_off asked for
-        bool dirty = false; // pitch or volume changed
+        bool dirty = false; // pitch, volume or reverb changed
+        bool reverb = false;
         u8 bus = 0, priority = 0, tries = 0;
         u16 pitch = 0, adsr1 = 0, adsr2 = 0;
         s16 l = 0, r = 0;
-        u16 sent[3] = {}; // the pitch, pan and level registers as last sent
+        u16 sent[4] = {}; // the pitch, reverb, pan and level registers as last sent
         u32 instance = 0; // AICAflow's
         u32 start = 0;
         float left = 0; // milliseconds of its release, or samples of a sound that ends
@@ -80,6 +81,7 @@ private:
     u32 ended_count_ = 0;
     u32 clock_ = 0, ticks_ = 0;
     float master_ = kOutputTrim;
+    int wet_ = 0; // the reverb's level, 3 dB a step
     std::array<float, 2> gain_{1, 1};
 
     std::mutex hook_mutex_;
