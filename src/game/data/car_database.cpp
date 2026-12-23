@@ -258,8 +258,8 @@ void CarDatabase::us_medal_times(const Reader& read) {
 }
 
 // The tables whose records are one car's parts (u64 car at +8), but the bodies: model_of reads any car's.
-static bool per_car(TableId t) {
-    return (t <= TableId::Lsd && t != TableId::Steer && t != TableId::RacingModify) || t == TableId::FrontTire || t == TableId::RearTire;
+static bool per_car(TableId t) { // (and the opponents' and prize cars: each a car with other parts)
+    return t == TableId::CarVariant || (t <= TableId::Lsd && t != TableId::Steer && t != TableId::RacingModify) || t == TableId::FrontTire || t == TableId::RearTire;
 }
 
 bool CarDatabase::has_cars(const std::vector<u64>& cars, const std::vector<u64>& parts) const {
@@ -332,6 +332,7 @@ void CarDatabase::keep_cars(std::vector<u64> cars, const std::vector<u64>& parts
     extra_records_.clear();
     names_.keep(ids);
     kept_cars_ = std::move(cars);
+    std::vector<Car>().swap(cars_), std::vector<CarVariant>().swap(variants_), std::vector<CarVariant>().swap(arcade_); // (their room for every car too: decode only empties them)
     decode();
 }
 
@@ -572,6 +573,7 @@ void CarDatabase::decode() {
     model_index_.clear();
 
     const CarNameFields names = car_name_fields(language_);
+    cars_.reserve(table(TableId::Car).size());
     for (ByteSpan r : table(TableId::Car).records) {
         if (r.size() < kCarRecordSize) throw FormatError("car record too small");
         Car c;
@@ -598,6 +600,7 @@ void CarDatabase::decode() {
     }
 
     auto variants = [&](TableId t, std::vector<CarVariant>& out) {
+        out.reserve(table(t).size());
         for (ByteSpan r : table(t).records) {
             CarVariant v;
             v.label = label(rd64(r, 0));

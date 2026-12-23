@@ -36,8 +36,10 @@ namespace gt3r::race_screen {
 void RaceScreen::fit_car_database(App& app, const Replay* replay) {
     if (!platform::dc_paths() || !db_ok_ || !app.vfs()) return;
     std::vector<u64> cars, parts;
+    bool unknown = false; // (an opponent let go with the others for the last run)
     auto car = [&](const std::string& label) {
         if (const std::string base = race::exact_base_car(db_, label); !base.empty()) cars.push_back(db::id_hash(base));
+        else if (!label.empty() && label != "-" && label != "?") unknown = true;
     };
     auto source = [&](const std::optional<ExactCarSource>& s) {
         if (!s) return;
@@ -68,12 +70,13 @@ void RaceScreen::fit_car_database(App& app, const Replay* replay) {
     record(replay_.exact), record(ghost_record_), record(best_run_record_), record(demo_record_);
     // (The game's demonstrations and a resumed race name their cars later: every car.)
     const bool all = attract_ || demo_ || preview_ || suspended_ || online_ || !theater_demo_.empty();
-    if (all ? !db_.has_every_car() : !db_.has_cars(cars, parts)) {
+    if (all || unknown ? !db_.has_every_car() : !db_.has_cars(cars, parts)) {
         LOG_INFO("Race: another car: the whole car database again");
         db_ = data::CarDatabase{};
         db_ok_ = db_.load(*app.vfs());
         if (!db_ok_) return;
         game::load_maker_countries([&](const std::string& p) { return app.vfs()->read(p); }, db_);
+        if (unknown) return fit_car_database(app, replay); // (its car can be told now)
     }
     if (!all && db_.has_every_car()) {
         db_.keep_cars(std::move(cars), parts);

@@ -8,6 +8,7 @@
 #include "game/concept_menu.h"
 
 #include "base/log.h"
+#include "platform/dc_mimic.h"
 
 #include <cstdlib>
 #include <utility>
@@ -59,7 +60,7 @@ void attach(const menu::flow::FileReader& read, const std::string& lang) {
 } // namespace
 
 void install_gt_mode_menu() {
-    install_mod_menu_patches();
+    if (!platform::dc_paths()) install_mod_menu_patches(); // (the Dreamcast has no mods, and they keep the menu's pages)
     menu::flow::GtModeHooks h;
     h.attach = attach;
     h.on_event = [](const MenuEvent& ev, std::vector<std::string>&) {
