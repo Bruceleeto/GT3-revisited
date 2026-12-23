@@ -23,6 +23,7 @@ asm(R"(
 .macro HEAD name
     .align  5
     .global \name
+    .type   \name, @function
 \name:
     mov.l   r8, @-r15
     mov.l   r9, @-r15
@@ -145,6 +146,7 @@ asm(R"(
     mov.w   @r5+, r0
     bf      1b
     TAIL
+    .size   _dc_run_strips, . - _dc_run_strips
 
     HEAD    _dc_run_strips_fogged
 1:
@@ -209,6 +211,7 @@ asm(R"(
     add     #64, r4
     bf      1b
     TAIL
+    .size   _dc_run_strips_fogged, . - _dc_run_strips_fogged
     .text
 )");
 #endif

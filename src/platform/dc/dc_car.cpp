@@ -59,6 +59,7 @@ asm(R"(
 .macro ENTER name
     .align  5
     .global \name
+    .type   \name, @function
 \name:
     mov.l   r8, @-r15
     mov.l   r9, @-r15
@@ -185,6 +186,7 @@ asm(R"(
     pref    @r7
     fschg
     LEAVE
+    .size   _dc_car_place, . - _dc_car_place
 
 ! 32 cycles
     ENTER   _dc_car_place_fogged
@@ -253,6 +255,7 @@ asm(R"(
     add     #48, r5
     fschg
     LEAVE
+    .size   _dc_car_place_fogged, . - _dc_car_place_fogged
 
 ! 27 cycles
     ENTER   _dc_car_light
@@ -315,6 +318,7 @@ asm(R"(
     bf.s    1b
     add     #32, r5
     LEAVE
+    .size   _dc_car_light, . - _dc_car_light
 
 ! 31 cycles
     ENTER   _dc_car_light_sat
@@ -383,6 +387,7 @@ asm(R"(
     bf.s    1b
     add     #6, r4
     LEAVE
+    .size   _dc_car_light_sat, . - _dc_car_light_sat
     SATURATE
 
 ! 46 cycles
@@ -463,6 +468,7 @@ asm(R"(
     bf.s    1b
     add     #6, r4
     LEAVE
+    .size   _dc_car_light_8, . - _dc_car_light_8
     SATURATE
 
 ! 49 cycles
@@ -543,6 +549,7 @@ asm(R"(
     bf.s    1b
     add     #6, r4
     LEAVE
+    .size   _dc_car_light_16, . - _dc_car_light_16
     SATURATE
 
 ! 27 cycles
@@ -604,6 +611,7 @@ asm(R"(
     bf.s    1b
     add     #7, r4
     LEAVE
+    .size   _dc_car_gloss, . - _dc_car_gloss
 
 ! 16 cycles
     ENTER   _dc_car_send
@@ -650,6 +658,7 @@ asm(R"(
     fschg
     SENT
     LEAVE
+    .size   _dc_car_send, . - _dc_car_send
 
 ! 22 cycles
     ENTER   _dc_car_send_mirror
@@ -703,6 +712,7 @@ asm(R"(
     fschg
     SENT
     LEAVE
+    .size   _dc_car_send_mirror, . - _dc_car_send_mirror
     .text
 )");
 #endif

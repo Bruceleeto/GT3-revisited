@@ -6,6 +6,7 @@
 
 #include "dc_render.h"
 #include "dc_car.h"
+#include "dc_sq.h"
 #include "dcm.h"
 #include "platform/perf_mark.h"
 
@@ -453,9 +454,8 @@ void header(const Tex* t, int kind, bool cull) { // `t` null: untextured
     const int head = kind * 2 + cull;
     if (t == last_tex && head == last_head) return;
     last_tex = t, last_head = head, now_kind = kind;
-    pvr_poly_hdr_t h = g_header[kind][cull][t ? 1 + t->clamp : 0];
-    if (t) h.mode2 = (h.mode2 & ~0x3Fu) | t->mode2, h.mode3 = t->mode3;
-    pvr_prim(&h, sizeof h);
+    const pvr_poly_hdr_t& h = g_header[kind][cull][t ? 1 + t->clamp : 0];
+    sq_header(h.cmd, h.mode1, t ? (h.mode2 & ~0x3Fu) | t->mode2 : h.mode2, t ? t->mode3 : h.mode3);
 }
 
 uint32_t scaled(uint32_t argb, float k) {
@@ -465,9 +465,7 @@ uint32_t scaled(uint32_t argb, float k) {
 
 // A vertex on the screen, straight into the store queue.
 inline void put(uint32_t cmd, float x, float y, float z, float u, float v, uint32_t argb, uint32_t oargb) {
-    pvr_vertex_t* o = static_cast<pvr_vertex_t*>(pvr_dr_target());
-    o->flags = cmd, o->x = x, o->y = y, o->z = z, o->u = u, o->v = v, o->argb = argb, o->oargb = oargb;
-    pvr_dr_commit(o);
+    sq_vertex(cmd, x, y, z, u, v, argb, oargb);
 }
 
 // `n` vertices, all in front of the near plane, as one strip; `fogged`: some may be far enough for the fog.

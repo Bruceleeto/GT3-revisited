@@ -15,6 +15,7 @@
 #include <pthread.h>
 #include "platform/dc_mimic.h"
 #include "platform/dc/dc_render.h"
+#include "platform/dc/dc_sq.h"
 #include "platform/dc/sdl_dc.h"
 #define SDL_MAIN_NOIMPL // (SDL_main_func, SDL_RunApp: the declarations alone)
 #include <SDL3/SDL_main.h>
@@ -95,6 +96,12 @@ struct Tex : SDL_Texture {
     uint64_t used = 0;         // the frame it was last drawn
     int bank = 0;              // a 4-bit texture's palette bank + 1 (dc_texture_pair): in VRAM for good, no copy in RAM
     bool owns_vram = true;     // (the second of a pair draws the first's texels)
+    struct Header {            // its last header (header_for), and what that was made for
+        pvr_ptr_t vram = nullptr;
+        SDL_BlendMode blend = 0;
+        bool nearest = false;
+        uint32_t w[4] = {};
+    } header;
 };
 
 // The PVR's palette RAM as 64 banks of 16 ARGB8888 colours, shared by the textures that have the same ones.
@@ -398,19 +405,22 @@ void send_lists(const Layer& l, float sx, float sy, float ox, float oy) {
         }
         Tex* t = b.tex;
         if (t && !resident(t)) continue;
-        const pvr_poly_hdr_t h = header_for(t, b.blend, b.nearest);
-        dc_prof_count.verts_2d += b.count, ++dc_prof_count.batches_2d;
-        pvr_prim(const_cast<pvr_poly_hdr_t*>(&h), sizeof h);
-        const float us = t ? float(t->w) / t->tw : 1, vs = t ? float(t->h) / t->th : 1;
-        for (uint32_t k = 0; k < b.count; ++k) {
-            const V& p = l.v[b.first + k];
-            pvr_vertex_t o;
-            o.flags = k % 3 == 2 ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX;
-            o.x = ox + p.x * sx, o.y = oy + p.y * sy, o.z = 1.0f;
-            o.u = p.u * us, o.v = p.v * vs;
-            o.argb = p.argb, o.oargb = 0;
-            pvr_prim(&o, sizeof o);
+        if (!t) {
+            const pvr_poly_hdr_t h = header_for(t, b.blend, b.nearest);
+            sq_header(h.cmd, h.mode1, h.mode2, h.mode3);
+        } else {
+            Tex::Header& k = t->header;
+            if (k.vram != t->vram || k.blend != b.blend || k.nearest != b.nearest) {
+                const pvr_poly_hdr_t h = header_for(t, b.blend, b.nearest);
+                k = {t->vram, b.blend, b.nearest, {h.cmd, h.mode1, h.mode2, h.mode3}};
+            }
+            sq_header(k.w[0], k.w[1], k.w[2], k.w[3]);
         }
+        dc_prof_count.verts_2d += b.count, ++dc_prof_count.batches_2d;
+        const float us = t ? float(t->w) / t->tw : 1, vs = t ? float(t->h) / t->th : 1;
+        const auto one = [&](const V& p, uint32_t flags) { sq_vertex(flags, ox + p.x * sx, oy + p.y * sy, 1.0f, p.u * us, p.v * vs, p.argb, 0); };
+        const V* p = l.v.data() + b.first;
+        for (const V* const end = p + b.count; p != end; p += 3) one(p[0], PVR_CMD_VERTEX), one(p[1], PVR_CMD_VERTEX), one(p[2], PVR_CMD_VERTEX_EOL);
     }
     dc_prof_draw();
     pvr_list_finish();
@@ -1266,7 +1276,7 @@ bool SDL_RenderGeometry(SDL_Renderer*, SDL_Texture* texture, const SDL_Vertex* v
     for (int k = 0; k < n; ++k) {
         const SDL_Vertex& s = vertices[indices ? indices[k] : k];
         // (runs of one colour, as nearly all are: packed once)
-        if (!k || std::memcmp(&s.color, &last->color, sizeof s.color)) {
+        if (!k || s.color.r != last->color.r || s.color.g != last->color.g || s.color.b != last->color.b || s.color.a != last->color.a) {
             float c[4] = {s.color.r, s.color.g, s.color.b, s.color.a};
             if (m)
                 for (int j = 0; j < 4; ++j) c[j] *= m[j];
