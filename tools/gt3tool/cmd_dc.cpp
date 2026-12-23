@@ -153,7 +153,7 @@ int add_texture(Out& out, const scene::Texture& t, int format, u32 cut = 128, co
     return int(out.tex.size()) - 1;
 }
 
-// The textures not converted yet, through pvrtex eight at a time; each .dt written whole (renamed when done).
+// The textures not converted yet, through pvrtex four at a time; each .dt written whole (renamed when done).
 bool run_pvrtex(Out& out) {
     if (out.todo.empty()) return true;
     const char* tool = std::getenv("PVRTEX");
@@ -163,7 +163,7 @@ bool run_pvrtex(Out& out) {
         std::ofstream f(list);
         for (const auto& [png, options] : out.todo) f << png << " '" << options << "'\n";
     }
-    const std::string cmd = "xargs -P8 -n2 sh -c 'p=${0%.png}; o=$1; set -- -i \"$0\"; " // (.m<n>.png: its smaller levels)
+    const std::string cmd = "xargs -P4 -n2 sh -c 'p=${0%.png}; o=$1; set -- -i \"$0\"; " // (.m<n>.png: its smaller levels)
                             "for q in \"$p\".m*.png; do [ -f \"$q\" ] && set -- \"$@\" -i \"$q\"; done; \"" + pvrtex +
                             "\" \"$@\" -o \"$p.$$.dt\" -f $o >/dev/null 2>&1 && "
                             "mv -f \"$p.$$.dt\" \"$p.dt\"; rm -f \"$0\" \"$p\".m*.png' < \"" + list + "\"";

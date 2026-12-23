@@ -180,7 +180,7 @@ endif
 # make dc: sources KOS's environment and builds PLATFORM=dc; the ELF is copied beside pc/ (read as
 # /pc through dcload).
 dc: build/dc/sdlinc/SDL3
-	@. /opt/toolchains/dc/kos/environ.sh && $(MAKE) --no-print-directory -j$$(nproc) PLATFORM=dc
+	@. /opt/toolchains/dc/kos/environ.sh && $(MAKE) --no-print-directory -j4 PLATFORM=dc
 	@/opt/toolchains/dc/sh-elf/bin/sh-elf-strip -o gt3r.elf build/dc/gt3r.elf # (the debug info stays in build/dc)
 	@echo "  gt3r.elf"
 
