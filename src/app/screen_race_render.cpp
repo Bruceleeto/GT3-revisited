@@ -1071,8 +1071,9 @@ platform::RaceView RaceScreen::race_view(const SDL_FRect& rect, bool own_car, in
         }
         while (item_lights_.size() > kept) item_lights_.pop_back(); // (copied)
     };
-    if (own_car) car(player_model_, render_state_, vehicle_->setup(), 0);
     const RaceField* f = exact_field();
+    v.cars.reserve(size_t(f ? f->opponents() : 0) + 1);
+    if (own_car) car(player_model_, render_state_, vehicle_->setup(), 0);
     for (int i = 0; f && i < f->opponents(); ++i)
         if (i != hidden) car(f->opponent_model(i), opponent_view_state(i), f->opponent_setup(i), 2 + size_t(i));
     return v;
