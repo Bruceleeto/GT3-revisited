@@ -3,12 +3,15 @@
 // (Race screen code map: docs/dev/RACE.md.)
 
 #include "app/screen_race_impl.h"
+#include "platform/dc_mimic.h"
 #include "sim/exact/race.h"
 
 namespace gt3r::race_screen {
 
 // The race's music cues (music §2-3), every frame.
 void RaceScreen::music_cues(App& app) {
+    // (no sound yet on the Dreamcast: no song would ever start, and each try takes the next one and saves the settings)
+    if (platform::dc_paths()) return;
     app.music_library().racing(); // songs' loudness measured between races
     RaceMusic::Cues c;
     c.music_on = replaying_ || demo_ || attract_ ? preset_.music && view_settings().bgm_on() : music_on_;
@@ -111,6 +114,7 @@ void RaceScreen::skip_song(App& app, int dir) {
 
 // CRSS course ambience: one listener per screen, every car's track distance.
 void RaceScreen::update_course_ambience(App& app) {
+    if (platform::dc_paths()) return; // (no sound yet on the Dreamcast)
     if (!crss_ok_) return;
     auto listener = [&](const CameraRig& cam, const sim::VehicleState& car) {
         CourseAmbience::Listener l;
@@ -197,6 +201,7 @@ void place_extra(CarExtraSounds::Frame& f, const CarPlace& p, float doppler) {
 // GT3 sends every car's sounds the same way (sound §6-§8): one view per car from the camera's kind and whether it is the
 // camera's target, every unit and loop faded by 32/d from the camera and moved by the Doppler of the car and the camera.
 void RaceScreen::update_car_sounds(App& app, double dt) {
+    if (platform::dc_paths()) return; // (no sound yet on the Dreamcast)
     if (!se_on()) return;
     VoiceMixer& mixer = app.audio().voices();
     const SoundListener l = sound_listener();
@@ -262,6 +267,7 @@ void RaceScreen::update_car_sounds(App& app, double dt) {
 // Every car runs the tyre routine (sound §7.6): its wheels' loops placed from the camera with its view's gains, and
 // the followed cars' collision one-shots.
 void RaceScreen::update_tyre_sounds(App& app, const sim::VehicleState& s) {
+    if (platform::dc_paths()) return; // (no sound yet on the Dreamcast)
     VoiceMixer& mixer = app.audio().voices();
     auto step = [](const CameraRig& cam, const sim::VehicleState& st, const sim::VehicleSetup& setup,
                    const sim::VehicleTelemetry* t, SoundView view) {
