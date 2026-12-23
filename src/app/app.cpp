@@ -1197,6 +1197,10 @@ SDL_AppResult App::iterate() {
 #endif
     const Screen* shown = screens_.empty() ? nullptr : screens_.back().get(); // (after this frame's changes)
     layout_ui(shown && shown->adaptive_ui(), shown && shown->follows_aspect());
+#ifdef _arch_dreamcast
+    static unsigned prompts_at; // (one pad: they change only with its bindings)
+    if (prompts_at++ % 32 == 0)
+#endif
     Ui::set_prompts(button_prompts(*input_, touch_.controls().visible(), touch_ui_)); // "{Cross}" in our hints
     // Render (the profiler's and a benchmark's): the whole composition, through gamma and screenshots.
     // GT3R_HITCH's render column (h_r0..h_r1) is the screen's own drawing only.

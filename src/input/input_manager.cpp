@@ -911,6 +911,7 @@ void InputManager::evaluate(Player& p, double dt) {
     update_tilt(p, dev, dt);
     evaluate_profile(p, dev, keyboard, p.menu, p.ramp_values, p.state, dt);
     evaluate_profile(p, dev, keyboard, p.race_reads_menu ? p.menu : p.race, p.race_ramps, p.race_state, dt, true);
+#ifndef _arch_dreamcast
     if (!p.mouse.bindings.empty()) { // mouse steering: the stronger steer, gas and brake win
         static const Player none{}; // (its mouse only: no overlay)
         PadState mouse;
@@ -918,6 +919,7 @@ void InputManager::evaluate(Player& p, double dt) {
         mouse.connected = false;
         p.race_state = merge_pads({p.race_state, mouse});
     }
+#endif
     // The steering curve: the race's steering only (the menus read the stick as it is).
     if (p.steering_curve != 1.0f || p.wheel_steering_curve != 1.0f)
         if (const float c = steering_curve(p); c != 1.0f)
@@ -926,11 +928,14 @@ void InputManager::evaluate(Player& p, double dt) {
 
 void InputManager::evaluate_any_device(double dt) {
     static const Player none{}; // no overlay, no tilt
-    std::vector<PadState> pads = {players_[0].state};
+    static std::vector<PadState> pads; // (kept: this runs every frame)
+    static std::vector<float> ramps;   // the controller bindings have none
+    pads.assign(1, players_[0].state);
     PadState s;
+#ifndef _arch_dreamcast
     evaluate_profile(none, nullptr, true, pad_layout(), any_ramps_, s, dt); // the keyboard
     pads.push_back(s);
-    std::vector<float> ramps; // the controller bindings have none
+#endif
     for (const Device& d : devices_) {
         if (!d.gamepad) continue;
         evaluate_profile(none, &d, false, pad_layout(d.vr_pad), ramps, s, dt);
