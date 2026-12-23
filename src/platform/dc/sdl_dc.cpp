@@ -363,10 +363,15 @@ bool resident(Tex* t) {
         pvr_txr_load(t->dt->data() + t->dt_head, t->vram, t->dt_bytes);
         t->dirty = false;
     } else if (t->dirty) {
-        std::vector<uint16_t> up(size_t(t->tw) * t->th);
-        if (!t->ram.empty())
-            for (int y = 0; y < t->h; ++y) std::memcpy(&up[size_t(y) * t->tw], &t->ram[size_t(y) * t->w], size_t(t->w) * 2);
-        pvr_txr_load(up.data(), t->vram, up.size() * 2);
+        // (a few rows at a time: a copy of it all found no room in a full heap)
+        alignas(32) static uint16_t up[2048];
+        const int rows = std::min(int(std::size(up)) / t->tw, t->th);
+        for (int y = 0; y < t->th; y += rows) {
+            std::memset(up, 0, sizeof up);
+            if (!t->ram.empty())
+                for (int k = 0; k < rows && y + k < t->h; ++k) std::memcpy(up + k * t->tw, &t->ram[size_t(y + k) * t->w], size_t(t->w) * 2);
+            pvr_txr_load(up, static_cast<uint8_t*>(t->vram) + size_t(y) * t->tw * 2, size_t(rows) * t->tw * 2);
+        }
         t->dirty = false;
     }
     return true;
