@@ -159,7 +159,7 @@ bool clip_of(SDL_FRect& c) {
 }
 
 uint32_t argb(const float c[4]) {
-    auto q = [](float f) { return uint32_t(f <= 0 ? 0 : f >= 1 ? 255 : f * 255.0f + 0.5f); };
+    auto q = [](float f) { return uint32_t(f <= 0 ? 0 : f >= 1 ? 255 : int(f * 255.0f + 0.5f)); };
     return q(c[3]) << 24 | q(c[0]) << 16 | q(c[1]) << 8 | q(c[2]);
 }
 
@@ -1191,6 +1191,15 @@ bool SDL_RenderTextureRotated(SDL_Renderer*, SDL_Texture* texture, const SDL_FRe
         d = {0, 0, float(vp.w), float(vp.h)};
     }
     if (s.w <= 0 || s.h <= 0 || d.w == 0 || d.h == 0) return true;
+    if (angle == 0 && flip == SDL_FLIP_NONE && t->access != SDL_TEXTUREACCESS_TARGET) { // nearly all: letters, dials
+        const float iw = 1.0f / float(t->w), ih = 1.0f / float(t->h);
+        const float u0 = s.x * iw, v0 = s.y * ih, u1 = (s.x + s.w) * iw, v1 = (s.y + s.h) * ih, x1 = d.x + d.w, y1 = d.y + d.h;
+        const uint32_t c = argb(t->mod);
+        const V a{d.x, d.y, u0, v0, c}, b{x1, d.y, u1, v0, c}, e{d.x, y1, u0, v1, c}, f{x1, y1, u1, v1, c};
+        const V tri[6] = {a, b, e, b, f, e};
+        add(t, t->blend, t->scale == SDL_SCALEMODE_NEAREST, tri, 6);
+        return true;
+    }
     const float cx = center ? center->x : d.w * 0.5f, cy = center ? center->y : d.h * 0.5f;
     const float a = float(angle * 3.14159265358979 / 180.0), ca = std::cos(a), sa = std::sin(a);
     const bool fx = flip & SDL_FLIP_HORIZONTAL, fy = flip & SDL_FLIP_VERTICAL;
@@ -1249,15 +1258,22 @@ bool SDL_RenderGeometry(SDL_Renderer*, SDL_Texture* texture, const SDL_Vertex* v
                         const int* indices, int num_indices) {
     Tex* t = tex_of(texture);
     const int n = indices ? num_indices : num_vertices;
-    std::vector<V> tri;
-    tri.reserve(size_t(n));
+    static std::vector<V> tri;
+    tri.clear();
     const float* m = t ? t->mod : nullptr;
+    const SDL_Vertex* last = nullptr;
+    uint32_t col = 0;
     for (int k = 0; k < n; ++k) {
         const SDL_Vertex& s = vertices[indices ? indices[k] : k];
-        float c[4] = {s.color.r, s.color.g, s.color.b, s.color.a};
-        if (m)
-            for (int j = 0; j < 4; ++j) c[j] *= m[j];
-        tri.push_back({s.position.x, s.position.y, s.tex_coord.x, s.tex_coord.y, argb(c)});
+        // (runs of one colour, as nearly all are: packed once)
+        if (!k || std::memcmp(&s.color, &last->color, sizeof s.color)) {
+            float c[4] = {s.color.r, s.color.g, s.color.b, s.color.a};
+            if (m)
+                for (int j = 0; j < 4; ++j) c[j] *= m[j];
+            col = argb(c);
+        }
+        last = &s;
+        tri.push_back({s.position.x, s.position.y, s.tex_coord.x, s.tex_coord.y, col});
     }
     if (!t) {
         add(nullptr, R.draw_blend == SDL_BLENDMODE_NONE ? SDL_BLENDMODE_BLEND : R.draw_blend, false, tri.data(), tri.size());
