@@ -703,7 +703,35 @@ void mix(Paint& o, const dcm_material& mt, const Look& k) {
 
 inline float dot(const float* a, float x, float y, float z) { return shz_dot6f(a[0], a[1], a[2], x, y, z); }
 
-// A course's strip that shines: its colours (and texture coordinates) by its mode: `p` its vertices' places, `nb` their normals. Zero: no light on it.
+// A strip of the road's sheen: the light in the ray from the viewer 2 m above the eye, mirrored: (p.l - 2 p.n l.n) / |p|, to
+// the glint'th power. Zero: none on it, and it need not be placed.
+uint32_t sheen_strip(uint32_t* o, const Pv* v, const Grid& gr, const int8_t (*nb)[4], int n, const uint32_t* colour, const Paint& paint,
+                     const Look& k) {
+    const float x0 = gr.origin[0] - k.above[0], y0 = gr.origin[1] - k.above[1], z0 = gr.origin[2] - k.above[2], step = gr.step;
+    const float lx = k.dir[0][0], ly = k.dir[0][1], lz = k.dir[0][2];
+    const float r = paint.ks[0][0] * (1.0f / 255), g = paint.ks[0][1] * (1.0f / 255), b = paint.ks[0][2] * (1.0f / 255);
+    constexpr float twice = -2.0f / (127 * 127);
+    uint32_t lit = 0;
+    for (int i = 0; i < n; ++i, ++v) {
+        o[i] = 0xff000000u;
+        const uint32_t a = colour[v->colour & (LAST - 1)] >> 24;
+        if (!a) continue;
+        const float x = x0 + float(v->p[0]) * step, y = y0 + float(v->p[1]) * step, z = z0 + float(v->p[2]) * step;
+        const float nx = float(nb[i][0]), ny = float(nb[i][1]), nz = float(nb[i][2]);
+        const float in = shz_dot6f(x, y, z, lx, ly, lz) + twice * shz_dot6f(x, y, z, nx, ny, nz) * shz_dot6f(lx, ly, lz, nx, ny, nz);
+        if (in <= 0) continue;
+        float c = in * shz_inv_sqrtf_fsrra(shz_dot6f(x, y, z, x, y, z));
+        c *= c, c *= c;
+        if (paint.glint > 4) c *= c;
+        if (paint.glint > 8) c *= c;
+        c *= float(a);
+        o[i] = pack(255, r * c, g * c, b * c);
+        lit |= o[i] & 0xffffff;
+    }
+    return lit;
+}
+
+// A course's strip that mirrors: its colours (and texture coordinates) by its mode: `p` its vertices' places, `nb` their normals. Zero: no light on it.
 uint32_t colour_strip(Cv* sv, const Pv* v, const Grid& gr, const int8_t (*nb)[4], int n, const dcm_strip& s, const Paint& paint,
                       const Look& k) {
     constexpr float unit = 1.0f / 127;
@@ -714,16 +742,12 @@ uint32_t colour_strip(Cv* sv, const Pv* v, const Grid& gr, const int8_t (*nb)[4]
         const float to = mt.has_point ? mt.point[0] - k.eye[0] + mt.point[1] - k.eye[1] + mt.point[2] - k.eye[2] : -(k.z[0] + k.z[1] + k.z[2]);
         if (to <= 0) turn = -1, pano_u = 0.25f;
     }
-    const float* eye = s.mode == DCM_SHEEN ? k.above : k.eye;
+    const float* eye = k.eye;
     const float from[3] = {gr.origin[0] - eye[0], gr.origin[1] - eye[1], gr.origin[2] - eye[2]};
     uint32_t lit = 0;
     for (int i = 0; i < n; ++i) {
         Cv& o = sv[i];
         const uint32_t a = o.argb >> 24;
-        if (s.mode == DCM_SHEEN && (!a || !paint.lights)) {
-            o.argb = 0xff000000u;
-            continue;
-        }
         const float nn[3] = {float(nb[i][0]) * unit, float(nb[i][1]) * unit, float(nb[i][2]) * unit};
         // the ray from the eye, mirrored
         float d[3] = {from[0] + float(v[i].p[0]) * gr.step, from[1] + float(v[i].p[1]) * gr.step, from[2] + float(v[i].p[2]) * gr.step};
@@ -731,13 +755,6 @@ uint32_t colour_strip(Cv* sv, const Pv* v, const Grid& gr, const int8_t (*nb)[4]
         d[0] *= one, d[1] *= one, d[2] *= one;
         const float vn = dot(d, nn[0], nn[1], nn[2]), r[3] = {d[0] - 2 * vn * nn[0], d[1] - 2 * vn * nn[1], d[2] - 2 * vn * nn[2]};
         const float w = float(a) * (1.0f / 255);
-        if (s.mode == DCM_SHEEN) {
-            const float g = dot(k.dir[0], r[0], r[1], r[2]);
-            const float c = g > 0 ? power(g, paint.glint) * w : 0;
-            o.argb = pack(255, paint.ks[0][0] * c, paint.ks[0][1] * c, paint.ks[0][2] * c);
-            lit |= o.argb & 0xffffff;
-            continue;
-        }
         const float in = 0.5f * (vn - std::fabs(vn));
         o.argb = pack(255, float(o.argb >> 16 & 255) * pos(mt.c0[0] + mt.c1[0] * in) * w,
                       float(o.argb >> 8 & 255) * pos(mt.c0[1] + mt.c1[1] * in) * w, float(o.argb & 255) * pos(mt.c0[2] + mt.c1[2] * in) * w);
@@ -812,6 +829,7 @@ bool find_nodes(const dc_course* c, const float eye[3]) {
 // course's set, looked at once a frame (list OP comes first).
 void draw_set(const dc_course* c, const Set& d, const float m[12], int list, bool far, const Look* look, bool course = false, bool nodes = false) {
     static std::vector<Cv> buf;
+    static std::vector<uint32_t> sheen; // (as many)
     if (course ? list == OP && d.any : d.any >> list & 1) {
         PERF_MARK(PM_IN_VIEW);
         load_matrix(m, nullptr), look_at(d, course ? -1 : list, far, nodes);
@@ -850,8 +868,10 @@ void draw_set(const dc_course* c, const Set& d, const float m[12], int list, boo
             }
             if (s.mode != DCM_PRELIT && !look) continue;
             if (s.mode != DCM_PRELIT && (s.mode < DCM_SHEEN || s.mode == DCM_REFLECT || s.mode == DCM_SHADE || !nb || s.mat >= c->nmats)) continue; // (a car's)
-            if (buf.size() < n) buf.resize(n);
+            if (buf.size() < n) buf.resize(n), sheen.resize(n);
             Cv* const strip = buf.data();
+            if (s.mode != DCM_PRELIT && paint.mt != &c->mat[s.mat]) mix(paint, c->mat[s.mat], *look);
+            if (s.mode == DCM_SHEEN && (!paint.lights || !sheen_strip(sheen.data(), v, gr, nb, int(n), d.colour, paint, *look)) && kind >= ADD) continue; // (adds nothing)
             if (loaded != 1) load_matrix(m, &gr), loaded = 1;
             const uint32_t codes = transform(v, int(n), strip, d.colour, uvs, !whole);
             if (codes & 15) continue; // wholly past one side
@@ -859,8 +879,9 @@ void draw_set(const dc_course* c, const Set& d, const float m[12], int list, boo
                 if (codes >> 16) send_strip(strip, int(n), fogged);
                 else st->strips++, send_run(strip, int(n), fogged);
             };
-            if (s.mode != DCM_PRELIT) {
-                if (paint.mt != &c->mat[s.mat]) mix(paint, c->mat[s.mat], *look);
+            if (s.mode == DCM_SHEEN) {
+                for (unsigned j = 0; j < n; ++j) strip[j].argb = paint.lights ? sheen[j] : 0xff000000u;
+            } else if (s.mode != DCM_PRELIT) {
                 if (!colour_strip(strip, v, gr, nb, int(n), s, paint, *look) && kind >= ADD) continue; // (adds nothing)
             }
             if (flat) {
