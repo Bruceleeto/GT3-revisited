@@ -71,6 +71,8 @@ struct Set {
     uint8_t* lists;   // per group: bit k, it has strips for list k (OP, PT, TR)
     uint8_t any;      // all the groups' together
     uint8_t* seen;    // per group: how much of it is in view (SEEN..), a course's from the frame's first list to its last
+    uint16_t* in;     // the groups in view, *nin of them
+    unsigned* nin;
     int8_t (*normal)[4]; // per vertex, for the strips coloured as they are drawn; null: none
     // a car's (dc_car_load), in place of v, colour and normal:
     dc_point* point;
@@ -155,8 +157,10 @@ struct dc_course {
     Tex* tex;
     dcm_probe* probe;
     dcm_material* mat;
-    uint8_t* vis; // its Vls0, null: none
+    uint8_t* vis_data;
+    const uint8_t* vis; // its Vls0, null: none
     uint32_t vis_size;
+    const dcm_see* see; // null: none
     Set set[DCM_SETS * DCM_LEVELS]; // (a course has the first DCM_SETS)
     int level[DCM_LEVELS];          // the model drawn for each level: a nearer one when some of its textures found no VRAM
 };
@@ -298,9 +302,9 @@ extern "C" void dc_course_free(dc_course* c) {
     if (!c) return;
     for (int i = 0; i < c->ntex; ++i)
         if (c->tex[i].vram) release(c->tex[i].vram);
-    std::free(c->tex), std::free(c->probe), std::free(c->mat), std::free(c->vis);
+    std::free(c->tex), std::free(c->probe), std::free(c->mat), std::free(c->vis_data);
     for (Set& s : c->set)
-        free_verts(s), std::free(s.g), std::free(s.s), std::free(s.grid), std::free(s.colour), std::free(s.lists), std::free(s.seen), std::free(s.normal),
+        free_verts(s), std::free(s.g), std::free(s.s), std::free(s.grid), std::free(s.colour), std::free(s.lists), std::free(s.seen), std::free(s.in), std::free(s.nin), std::free(s.normal),
             std::free(s.point), std::free(s.corner), std::free(s.block), std::free(s.block_of);
     std::free(c);
 }
@@ -366,8 +370,16 @@ static dc_course* load(const char* path, bool car) {
     c->mat = static_cast<dcm_material*>(std::malloc(sizeof(dcm_material) * h.nmats + 1));
     if (!c->probe || !c->mat || !read_all(f, c->probe, sizeof(dcm_probe) * h.nprobes) || !read_all(f, c->mat, sizeof(dcm_material) * h.nmats)) goto fail;
     if (h.vis) {
-        if (h.vis > 1024 * 1024 || !(c->vis = static_cast<uint8_t*>(std::malloc(h.vis))) || !read_all(f, c->vis, h.vis)) goto fail;
-        c->vis_size = h.vis;
+        if (h.vis > 1024 * 1024 || !(c->vis_data = static_cast<uint8_t*>(std::malloc(h.vis))) || !read_all(f, c->vis_data, h.vis)) goto fail;
+        c->vis = c->vis_data, c->vis_size = h.vis;
+        const dcm_see* e = reinterpret_cast<const dcm_see*>(c->vis_data);
+        if (h.vis > sizeof *e && e->magic == DCM_SEE_MAGIC) {
+            if (e->vls > h.vis || e->nsteps < 2 || e->nsteps > 4096 || e->words != (e->nworld + e->nshine + 31) / 32 ||
+                sizeof *e + e->nsteps * (sizeof(dcm_see_step) + e->words * 4) > e->vls)
+                goto fail;
+            c->see = e, c->vis += e->vls, c->vis_size -= e->vls;
+            if (!c->vis_size) c->vis = nullptr;
+        }
     }
     c->nprobes = int(h.nprobes), c->nmats = int(h.nmats);
     for (int k = 0; k < DCM_SETS * (car ? DCM_LEVELS : 1); ++k) {
@@ -379,7 +391,9 @@ static dc_course* load(const char* path, bool car) {
         d.grid = static_cast<Grid*>(std::malloc(sizeof(Grid) * d.n.ngroups + 1));
         d.lists = static_cast<uint8_t*>(std::calloc(d.n.ngroups + 1, 1));
         d.seen = static_cast<uint8_t*>(std::calloc(d.n.ngroups + 1, 1));
-        if (!d.g || !d.s || !d.v || !d.grid || !d.lists || !d.seen || !read_all(f, d.g, sizeof(dcm_group) * d.n.ngroups) ||
+        d.in = static_cast<uint16_t*>(std::malloc(2 * d.n.ngroups + 2));
+        d.nin = static_cast<unsigned*>(std::calloc(1, sizeof *d.nin));
+        if (d.n.ngroups > 65535 || !d.in || !d.nin || !d.g || !d.s || !d.v || !d.grid || !d.lists || !d.seen || !read_all(f, d.g, sizeof(dcm_group) * d.n.ngroups) ||
             !read_all(f, d.s, sizeof(dcm_strip) * d.n.nstrips))
             goto fail;
         {
@@ -576,25 +590,48 @@ uint32_t in_view[2048 / 32];
 
 enum { SEEN = 1, SIDES = 2, CUT = 4, FOGGED = 8 }; // in view; partly off the screen; across the near plane; far enough for fog
 
-// How much of each group is in view (matrix loaded without a grid): not at all with all eight corners past one plane.
-void look_at(const Set& d, int list, bool far, bool nodes) {
-    for (unsigned gi = 0; gi < d.n.ngroups; ++gi) {
-        const dcm_group& g = d.g[gi];
-        d.seen[gi] = 0;
-        if (list >= 0 && !(d.lists[gi] >> list & 1)) continue;
-        if (nodes && g.node < 2048 && !(in_view[g.node >> 5] >> (g.node & 31) & 1)) continue;
-        uint32_t all = 0x7f, some = 0;
-        float deepest = 0;
-        for (int c = 0; c < 8; ++c) {
-            const shz_vec3_t p = shz_xmtrx_transform_point3(
-                shz_vec3_init(c & 1 ? g.hi[0] : g.lo[0], c & 2 ? g.hi[1] : g.lo[1], c & 4 ? g.hi[2] : g.lo[2]));
-            const uint32_t o = outcode(p) | uint32_t(far && p.z > kFar) << 6;
-            all &= o, some |= o;
-            if (p.z > deepest) deepest = p.z;
-        }
-        if (all & ~32u) continue;
-        d.seen[gi] = uint8_t(SEEN | (some & 15 ? SIDES : 0) | (some & 48 ? CUT : 0) | (fog_most > 0 && deepest > fog_near ? FOGGED : 0));
+// What shows from where the eye is (dcm_see), a bit a group: the scenery's, then the shine's. Null: not known there.
+const uint32_t* shown;
+
+// How much of one group is in view (matrix loaded without a grid): not at all with all eight corners past one plane.
+inline __attribute__((always_inline)) void look_at_group(const Set& d, unsigned gi, unsigned& n, bool far) {
+    const dcm_group& g = d.g[gi];
+    uint32_t all = 0x7f, some = 0;
+    float deepest = 0;
+    for (int c = 0; c < 8; ++c) {
+        const shz_vec3_t p = shz_xmtrx_transform_point3(
+            shz_vec3_init(c & 1 ? g.hi[0] : g.lo[0], c & 2 ? g.hi[1] : g.lo[1], c & 4 ? g.hi[2] : g.lo[2]));
+        const uint32_t o = outcode(p) | uint32_t(far && p.z > kFar) << 6;
+        all &= o, some |= o;
+        if (p.z > deepest) deepest = p.z;
     }
+    if (all & ~32u) return;
+    d.seen[gi] = uint8_t(SEEN | (some & 15 ? SIDES : 0) | (some & 48 ? CUT : 0) | (fog_most > 0 && deepest > fog_near ? FOGGED : 0));
+    d.in[n++] = uint16_t(gi);
+}
+
+// The groups in view into d.in and d.seen. `bits`: of these alone, from bit `from`.
+void look_at(const Set& d, int list, bool far, bool nodes, const uint32_t* bits = nullptr, unsigned from = 0) {
+    unsigned n = 0;
+    if (bits) {
+        const unsigned end = from + d.n.ngroups;
+        for (unsigned w = from >> 5; w << 5 < end; ++w) {
+            uint32_t b = bits[w];
+            if (w << 5 < from) b &= ~0u << (from & 31);
+            for (unsigned at = w << 5; b; b >>= 1, ++at)
+                if (b & 1) {
+                    if (at >= end) break;
+                    if (list < 0 || d.lists[at - from] >> list & 1) look_at_group(d, at - from, n, far);
+                }
+        }
+    } else {
+        for (unsigned gi = 0; gi < d.n.ngroups; ++gi) {
+            if (list >= 0 && !(d.lists[gi] >> list & 1)) continue;
+            if (const uint32_t node = d.g[gi].node; nodes && node < 2048 && !(in_view[node >> 5] >> (node & 31) & 1)) continue;
+            look_at_group(d, gi, n, far);
+        }
+    }
+    *d.nin = n;
 }
 
 // A strip through the matrix unit into `o`. `codes`: with its outcodes; their and in the low half, their or in the high.
@@ -801,6 +838,27 @@ void send_strip(const Cv* sv, int n, bool fogged) {
     }
 }
 
+// (into `shown`; false: the eye is not over the road)
+bool find_shown(const dc_course* c, const float eye[3]) {
+    shown = nullptr;
+    if (!c->see) return false;
+    const dcm_see& e = *c->see;
+    const dcm_see_step* const step = reinterpret_cast<const dcm_see_step*>(&e + 1);
+    unsigned best = 0;
+    float least = 3e38f;
+    for (unsigned i = 0; i < e.nsteps; ++i) {
+        const float x = step[i].p[0] - eye[0], y = step[i].p[1] - eye[1], z = step[i].p[2] - eye[2], q = x * x + y * y + z * z;
+        if (q < least) least = q, best = i;
+    }
+    const dcm_see_step &s = step[best], &t = step[best + 1 < e.nsteps ? best + 1 : 0];
+    const float x = eye[0] - s.p[0], z = eye[2] - s.p[2], along = x * s.d[0] + z * s.d[1], left = x * s.d[1] - z * s.d[0];
+    const float gx = t.p[0] - s.p[0], gz = t.p[2] - s.p[2], gap2 = gx * gx + gz * gz;
+    const float up = eye[1] - s.p[1] - (t.p[1] - s.p[1]) * along * shz_inv_sqrtf(gap2 + 1);
+    if (along * along > gap2 || left > s.left + 1 || -left > s.right + 1 || up < DCM_SEE_LOW - 1 || up > DCM_SEE_HIGH + 1) return false;
+    shown = reinterpret_cast<const uint32_t*>(step + e.nsteps) + best * e.words;
+    return true;
+}
+
 // (into in_view; false: all are)
 bool find_nodes(const dc_course* c, const float eye[3]) {
     if (!c->vis) return false;
@@ -830,14 +888,17 @@ void draw_set(const dc_course* c, const Set& d, const float m[12], int list, boo
     static std::vector<uint32_t> sheen; // (as many)
     if (course ? list == OP && d.any : d.any >> list & 1) {
         PERF_MARK(PM_IN_VIEW);
-        load_matrix(m, nullptr), look_at(d, course ? -1 : list, far, nodes);
+        load_matrix(m, nullptr);
+        const bool shine = &d == &c->set[DCM_SHINE];
+        look_at(d, course ? -1 : list, far, nodes, far ? shown : nullptr, shine && shown ? c->see->nworld : 0);
     }
     if (!(d.any >> list & 1)) return;
     Paint paint;
-    for (unsigned gi = 0; gi < d.n.ngroups; ++gi) {
+    for (const uint16_t *at = d.in, *end = at + *d.nin; at < end; ++at) {
+        const unsigned gi = *at;
         const dcm_group& g = d.g[gi];
         const unsigned seen = d.seen[gi];
-        if (!seen || !(d.lists[gi] >> list & 1)) continue;
+        if (!(d.lists[gi] >> list & 1)) continue;
         st->groups++;
         const Grid& gr = d.grid[gi];
         const float uvs = gr.uv_step;
@@ -1118,10 +1179,11 @@ void draw_points(const dc_course* c, const Set& d, const float m[12], int list, 
     Paint paint;
     Gloss gloss;
     bool fitted = false;
-    for (unsigned gi = 0; gi < d.n.ngroups; ++gi) {
+    for (const uint16_t *at = d.in, *end = at + *d.nin; at < end; ++at) {
+        const unsigned gi = *at;
         const dcm_group& g = d.g[gi];
         const unsigned seen = d.seen[gi];
-        if (!seen || !(d.lists[gi] >> list & 1)) continue;
+        if (!(d.lists[gi] >> list & 1)) continue;
         st->groups++;
         const Grid& gr = d.grid[gi];
         const bool fogged = seen & FOGGED, cut = seen & CUT;
@@ -1289,9 +1351,10 @@ extern "C" void dc_render_list(const dc_course* c, const dc_placed* models, int 
     const float most = env ? 1 - env->fog_b : 0, from = env ? env->fog_a : 0;
     if (list == OP && most > 0) pvr_fog_vertex_color(env->fog_rgb[0], env->fog_rgb[1], env->fog_rgb[2]);
     fog_most = 0;
+    if (!c) shown = nullptr;
     if (c) {
         static bool nodes;
-        if (list == OP) nodes = find_nodes(c, cam->eye);
+        if (list == OP) nodes = !find_shown(c, cam->eye) && find_nodes(c, cam->eye);
         // the sky dome (100 m) behind everything, unfogged, then the rest with its depth scaled up past it (Moon Engine's
         // COURSE_DEPTH)
         {
